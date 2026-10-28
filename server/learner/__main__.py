@@ -10,6 +10,7 @@ Reads ANTHROPIC_API_KEY from the environment or ./.env.
 import argparse
 import json
 import os
+import re
 import sys
 
 from .. import llm
@@ -23,12 +24,27 @@ def cmd_build(args):
         sys.exit(f"error: {e}")
     profile.save(snap)
     words = [w for w in snap["words"] if not w["lemma"].startswith("reading:")]
-    print(f"lesson {snap['lesson']} · {len(snap['grammar'])} grammar concepts · "
+    from .service import _lesson_ranges
+    books = ", ".join(f"{book} lessons {_lesson_ranges(ls)}" for book, ls in snap["textbooks"].items() if ls)
+    print(f"{books or 'no textbook lessons'} · {len(snap['grammar'])} grammar concepts · "
           f"{len(words)} words · {len(snap['phrases'])} phrases · notes per deck {snap['stats']}")
     print(f"→ {profile.SNAPSHOT_PATH}")
     from . import service
     for gap in service.reading_gaps(profile.Profile(snap)):
         print(f"  reading check: {gap}")
+
+
+def cmd_export_deck(args):
+    """Save a deck's cards to data/decks/, so the deck can be deleted from Anki."""
+    from . import anki, profile
+    name = re.sub(r"[^a-z0-9]+", "-", args.deck.lower()).strip("-")
+    path = os.path.join(profile.DATA, "decks", f"{name}.json")
+    try:
+        n = profile.export_deck(args.deck, path)
+    except anki.AnkiError as e:
+        sys.exit(f"error: {e}")
+    print(f"{n} notes → {path}")
+    print(f'In data/learner.yaml, add to the "{args.deck}" source:  file: {os.path.relpath(path, profile.ROOT)}')
 
 
 def cmd_check(args):
@@ -93,6 +109,9 @@ def main():
     ap = argparse.ArgumentParser(prog="python -m server.learner")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("build").set_defaults(fn=cmd_build)
+    x = sub.add_parser("export-deck", help="save a deck to data/decks/ (to read it without Anki)")
+    x.add_argument("deck")
+    x.set_defaults(fn=cmd_export_deck)
     c = sub.add_parser("check")
     c.add_argument("text", nargs="+")
     c.set_defaults(fn=cmd_check)

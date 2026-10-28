@@ -1,12 +1,17 @@
 # Copy to data/learner.yaml and edit. data/ is never committed.
 #
-# textbook/lesson unlock grammar (content/textbooks/<textbook>.yaml) and,
-# for `include: lessons` sources, the vocabulary of every finished lesson —
-# whether or not you've reviewed those cards in Anki yet.
+# textbooks: the lessons you've studied in each book you use. Each book maps its
+# lessons onto the app's own grammar scheme (content/textbooks/<id>.yaml →
+# content/grammar/concepts.yaml), so lessons unlock grammar from any mix of
+# books. A source with `include: lessons` adds the words of the lessons chosen
+# for its `textbook`, whether or not you've reviewed those cards in Anki yet.
+# grammar_on / grammar_off adjust single grammar points (concept ids).
+# Settings → Grammar edits all three.
 
 anki_url: http://127.0.0.1:8765
-textbook: jfbp-r4-kana
-lesson: 10
+textbooks: {"jfbp-r4-kana": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
+grammar_on: []
+grammar_off: []
 
 # Kanji is shown only for words from sources marked `kanji: true`, once their
 # cards reach this tier (learning < familiar < established). Everything else
@@ -22,7 +27,10 @@ sources:
     kanji: true                 # these cards teach the kanji spelling
 
   - deck: Japanese for Busy People
+    textbook: jfbp-r4-kana        # its lessons follow this book's lesson choices
     word_field: Kana
     meaning_field: Romaji
-    include: lessons            # every note in "Lesson N" subdecks with N <= lesson
+    include: lessons            # every note in the "Lesson N" subdecks of your lessons
+    # file: data/decks/<name>.json   # read an exported deck instead of Anki
+    #   (python -m server.learner export-deck "<deck>"), e.g. before deleting it
     lesson_pattern: 'Lesson (\d+)(?:-(\d+))?'

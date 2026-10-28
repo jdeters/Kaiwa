@@ -71,7 +71,8 @@ def run_conversation(client, profile: Profile, profile_name: str, scenario: dict
             transcript.append(("ai", t.japanese))
             records.append(asdict(t))
             if k < turns - 1:
-                said = learner_reply(client, scenario, profile.snapshot["lesson"], transcript, learner_usage)
+                lesson = max(next(iter(profile.textbooks.values()), [0]) or [0])
+                said = learner_reply(client, scenario, lesson, transcript, learner_usage)
                 transcript.append(("learner", said))
                 partner.learner_says(said)
                 for o in production.observe(said, profile):   # said it → partner may use it now

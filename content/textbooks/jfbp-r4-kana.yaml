@@ -6,6 +6,7 @@
 textbook:
   id: jfbp-r4-kana
   title: Japanese for Busy People I (Revised 4th Edition, Kana Version)
+  short: JFBP          # for "taught in" tags
   script: kana          # learner reads kana; render unlearned kanji as kana/furigana
   lessons_total: 24
 

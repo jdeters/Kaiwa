@@ -6,6 +6,7 @@ being known is enough — e.g. a bare に can be destination, time or target).
 A Hit with no concept ids is a construction we don't model; the validator
 rejects it so unknown grammar never slips through silently.
 """
+import glob
 import os
 from dataclasses import dataclass, field
 
@@ -23,9 +24,57 @@ def load_concepts() -> dict:
         return {c["id"]: c for c in yaml.safe_load(f)["concepts"]}
 
 
+def load_categories() -> dict:
+    """{category id: display name}, in display order."""
+    with open(os.path.join(CONTENT, "grammar", "concepts.yaml"), encoding="utf-8") as f:
+        return yaml.safe_load(f)["categories"]
+
+
+def list_textbooks() -> list:
+    """Every textbook mapping in content/textbooks/: [{id, title, short, lessons_total}]."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(CONTENT, "textbooks", "*.yaml"))):
+        with open(path, encoding="utf-8") as f:
+            book = yaml.safe_load(f)["textbook"]
+        out.append({"id": book["id"], "title": book["title"], "short": book.get("short", book["id"]),
+                    "lessons_total": book.get("lessons_total")})
+    return out
+
+
+def known_concepts(selection: dict, on=(), off=()) -> set:
+    """Grammar the learner knows: what their studied lessons teach in every book
+    they use ({textbook id: [lessons]}), adjusted by hand — `on` adds points learned
+    elsewhere, `off` removes ones not yet solid."""
+    known = set()
+    for book_id, lessons in selection.items():
+        if _has_textbook(book_id):   # a mapping removed since: nothing to unlock
+            known |= concepts_for(load_textbook(book_id), lessons)
+    return (known | set(on)) - set(off)
+
+
+def taught_in(book_ids) -> dict:
+    """{concept id: [(textbook id, lesson)]} — where each book teaches each point."""
+    out: dict = {}
+    for book_id in filter(_has_textbook, book_ids):
+        for n, ids in load_textbook(book_id)["lessons"].items():
+            for cid in ids:
+                out.setdefault(cid, []).append((book_id, int(n)))
+    return out
+
+
+def _has_textbook(textbook_id: str) -> bool:
+    return os.path.exists(os.path.join(CONTENT, "textbooks", f"{textbook_id}.yaml"))
+
+
 def load_textbook(textbook_id: str) -> dict:
     with open(os.path.join(CONTENT, "textbooks", f"{textbook_id}.yaml"), encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def concepts_for(textbook: dict, lessons) -> set:
+    """What a set of one textbook's lessons teaches."""
+    lessons = {int(n) for n in lessons}
+    return {cid for n, ids in textbook["lessons"].items() if int(n) in lessons for cid in ids}
 
 
 def concepts_through(textbook: dict, lesson: int) -> set:

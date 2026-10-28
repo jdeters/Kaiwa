@@ -26,16 +26,55 @@ _PAREN = re.compile(r"[（(]\s*([^)）]*)\s*[)）]")
 _PUNCT = re.compile(r"[\s。、！？!?.,・〜～「」…]")
 
 
-def set_config_lesson(lesson: int, path: str = CONFIG_PATH):
-    """Update `lesson:` in learner.yaml in place (keeps the file's comments)."""
+def config_textbooks(cfg: dict) -> dict:
+    """{textbook id: [lessons studied]} for every book the learner uses. Older
+    configs name one `textbook` with `lessons: [...]` or `lesson: N` (1–N)."""
+    if cfg.get("textbooks") is not None:
+        return {book: sorted({int(n) for n in lessons or ()}) for book, lessons in cfg["textbooks"].items()}
+    if not cfg.get("textbook"):
+        return {}
+    if cfg.get("lessons") is not None:
+        return {cfg["textbook"]: sorted({int(n) for n in cfg["lessons"]})}
+    return {cfg["textbook"]: list(range(1, int(cfg.get("lesson", 0)) + 1))}
+
+
+def save_config_grammar(textbooks: dict, on=(), off=(), path: str = CONFIG_PATH):
+    """Write textbooks / grammar_on / grammar_off into learner.yaml in place,
+    keeping the file's comments; replaces older textbook/lesson(s) lines."""
     load_config(path)  # creates it from the example if missing
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    text, n = re.subn(r"(?m)^lesson:\s*\d+", f"lesson: {int(lesson)}", text)
-    if not n:
-        text += f"\nlesson: {int(lesson)}\n"
+    textbooks = {book: sorted({int(n) for n in lessons}) for book, lessons in textbooks.items()}
+    lines = [f"textbooks: {json.dumps(textbooks, ensure_ascii=False)}",
+             f"grammar_on: {json.dumps(sorted(set(on)), ensure_ascii=False)}",
+             f"grammar_off: {json.dumps(sorted(set(off)), ensure_ascii=False)}"]
+    old = re.compile(r"(?m)^(textbooks?|lessons?|grammar_on|grammar_off):.*\n?")
+    m = old.search(text)
+    at = m.start() if m else len(text)
+    text = old.sub("", text)
+    text = text[:at] + "\n".join(lines) + "\n" + text[at:]
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def export_deck(deck: str, path: str, url: str = anki.DEFAULT_URL) -> int:
+    """Save a deck's cards to a local file, so a `file:` source can stand in for
+    it after the deck is deleted from Anki. Returns the number of notes."""
+    cards = [{k: c[k] for k in ("note", "fields", "type", "interval", "deckName")}
+             for c in anki.deck_cards(deck, url)]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"deck": deck, "exported_at": time.time(), "cards": cards}, f, ensure_ascii=False)
+    return len({c["note"] for c in cards})
+
+
+def _source_cards(src: dict, url: str) -> list:
+    """A source's cards: from Anki, or from a deck exported with export_deck."""
+    if src.get("file"):
+        path = src["file"] if os.path.isabs(src["file"]) else os.path.join(ROOT, src["file"])
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)["cards"]
+    return anki.deck_cards(src["deck"], url)
 
 
 def load_config(path: str = CONFIG_PATH) -> dict:
@@ -100,8 +139,7 @@ def _hira(s: str) -> str:
 
 def build(cfg: dict) -> dict:
     url = cfg.get("anki_url", anki.DEFAULT_URL)
-    textbook = grammar.load_textbook(cfg["textbook"])
-    lesson = int(cfg["lesson"])
+    selection = config_textbooks(cfg)
     words: dict = {}     # lemma → record
     whole_kana: set = set()   # readings of whole kana-only entries
     pieces: list = []         # readings of pieces of kana-only entries, pending corroboration
@@ -181,7 +219,7 @@ def build(cfg: dict) -> dict:
             add_reading(_hira(reading), meaning, tier, source, n)
 
     for src in cfg["sources"]:
-        cards = anki.deck_cards(src["deck"], url)
+        cards = _source_cards(src, url)
         by_note: dict = {}
         for c in cards:
             by_note.setdefault(c["note"], []).append(c)
@@ -195,9 +233,10 @@ def build(cfg: dict) -> dict:
                 if best is None:
                     continue
                 tier = best
-            elif src["include"] == "lessons":
+            elif src["include"] == "lessons":   # a textbook's deck: the lessons studied in that book
+                book = src.get("textbook") or (next(iter(selection)) if len(selection) == 1 else None)
                 n = anki.lesson_of(note_cards[0]["deckName"], src["lesson_pattern"])
-                if n is None or n > lesson:
+                if n is None or n not in selection.get(book, ()):
                     continue
                 tier = best or "textbook"
             else:
@@ -222,9 +261,9 @@ def build(cfg: dict) -> dict:
 
     return {
         "built_at": time.time(),
-        "textbook": cfg["textbook"],
-        "lesson": lesson,
-        "grammar": sorted(grammar.concepts_through(textbook, lesson)),
+        "textbooks": selection,
+        "grammar": sorted(grammar.known_concepts(selection, cfg.get("grammar_on") or (),
+                                                 cfg.get("grammar_off") or ())),
         "words": sorted(words.values(), key=lambda w: w["lemma"]),
         "phrases": sorted(phrases.values(), key=lambda p: p["kana"]),
         "kanji_words": dict(sorted(kanji.items())),
@@ -323,6 +362,14 @@ class Profile:
             if w["lemma"].startswith("reading:"):
                 self.word_ids.setdefault(w["reading"], w["lemma"])
 
+    @property
+    def textbooks(self) -> dict:
+        """{textbook id: [lessons studied]} (snapshots before multi-book: one book)."""
+        snap = self.snapshot
+        if "textbooks" in snap:
+            return snap["textbooks"]
+        return {snap["textbook"]: snap.get("lessons") or list(range(1, snap.get("lesson", 0) + 1))}
+
     @classmethod
     def load(cls, path: str = SNAPSHOT_PATH) -> "Profile":
         with open(path, encoding="utf-8") as f:
@@ -331,10 +378,10 @@ class Profile:
     def restricted(self, lesson: int | None = None, words_from: set | None = None) -> "Profile":
         """A copy limited to an earlier lesson and/or some sources (for eval profiles)."""
         snap = dict(self.snapshot)
-        if lesson is not None:
-            textbook = grammar.load_textbook(snap["textbook"])
-            snap["lesson"] = lesson
-            snap["grammar"] = sorted(grammar.concepts_through(textbook, lesson))
+        if lesson is not None:   # the first textbook's lessons 1–N
+            book = next(iter(snap["textbooks"]))
+            snap["textbooks"] = {book: list(range(1, lesson + 1))}
+            snap["grammar"] = sorted(grammar.concepts_through(grammar.load_textbook(book), lesson))
             snap["words"] = [w for w in snap["words"] if (w.get("lesson") or 0) <= lesson]
             snap["phrases"] = [p for p in snap["phrases"] if (p.get("lesson") or 0) <= lesson]
         if words_from is not None:

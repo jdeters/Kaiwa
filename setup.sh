@@ -79,5 +79,5 @@ fi
 echo "✓ setup complete. Next:"
 echo "  1. Put ANTHROPIC_API_KEY=… in .env (or paste the key in Settings later)"
 echo "  2. With Anki + AnkiConnect running: .venv/bin/python -m server.learner build"
-echo "     (edit data/learner.yaml for your decks and textbook lesson, then build again)"
+echo "     (edit data/learner.yaml for your decks, or choose lessons in Settings → Grammar)"
 echo "  3. ./run.sh"

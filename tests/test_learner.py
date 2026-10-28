@@ -390,3 +390,58 @@ def test_card_readings_track_as_the_same_word():
     said = lambda text: {o.item for o in production.observe(text, p) if o.kind == "word"}
     assert said("うち") == said("家") == {"家"}        # UniDic reads 家 いえ, the card うち
     assert not {"reading:うち", "百", "reading:ひゃく", "reading:とき"} & set(p.word_list())
+
+
+def test_grammar_from_chosen_lessons_with_overrides():
+    known = grammar.known_concepts({"jfbp-r4-kana": [1, 2, 10]}, on=["verb.tai"], off=["adj.i.negative"])
+    assert "no.possession" in known and "adj.i.predicate" in known     # lessons 2 and 10
+    assert "verb.masu" not in known                                    # lesson 6 not chosen
+    assert "verb.tai" in known and "adj.i.negative" not in known       # turned on / off by hand
+
+
+def test_two_textbooks_map_onto_one_grammar_scheme(tmp_path, monkeypatch):
+    import shutil
+    (tmp_path / "textbooks").mkdir()
+    shutil.copy(f"{grammar.CONTENT}/textbooks/jfbp-r4-kana.yaml", tmp_path / "textbooks")
+    (tmp_path / "textbooks" / "other.yaml").write_text(
+        "textbook: {id: other, title: Another Book, short: OB, lessons_total: 3}\n"
+        "lessons:\n  1: [copula.desu]\n  3: [verb.masu, verb.te]\n", encoding="utf-8")
+    monkeypatch.setattr(grammar, "CONTENT", str(tmp_path))
+    assert [b["short"] for b in grammar.list_textbooks()] == ["JFBP", "OB"]
+    known = grammar.known_concepts({"jfbp-r4-kana": [1, 2], "other": [3]})
+    assert {"no.possession", "verb.masu", "verb.te"} <= known         # from either book
+    assert ("other", 3) in grammar.taught_in(["jfbp-r4-kana", "other"])["verb.masu"]
+    assert ("jfbp-r4-kana", 6) in grammar.taught_in(["jfbp-r4-kana", "other"])["verb.masu"]
+
+
+def test_textbook_config_old_and_new(tmp_path):
+    from server.learner import profile as P
+    assert P.config_textbooks({"textbook": "b", "lesson": 3}) == {"b": [1, 2, 3]}   # older configs
+    assert P.config_textbooks({"textbook": "b", "lessons": [5, 1, 1]}) == {"b": [1, 5]}
+    assert P.config_textbooks({"textbooks": {"a": [2], "b": []}}) == {"a": [2], "b": []}
+    cfg = tmp_path / "learner.yaml"
+    cfg.write_text("# my notes\nanki_url: x\ntextbook: jfbp-r4-kana\nlessons: [1]\nsources: []\n",
+                   encoding="utf-8")
+    P.save_config_grammar({"jfbp-r4-kana": [1, 2, 4], "genki": [1]}, on=["verb.tai"], path=str(cfg))
+    text = cfg.read_text(encoding="utf-8")
+    assert "# my notes" in text and "lessons:" not in text and "textbook:" not in text
+    loaded = P.load_config(str(cfg))
+    assert P.config_textbooks(loaded) == {"jfbp-r4-kana": [1, 2, 4], "genki": [1]}
+    assert loaded["grammar_on"] == ["verb.tai"] and loaded["sources"] == []
+
+
+def test_build_reads_an_exported_deck_for_chosen_lessons(tmp_path, monkeypatch):
+    import json
+    from server.learner import anki, profile as P
+    monkeypatch.setattr(anki, "deck_cards", lambda *a: pytest.fail("the deck was exported: no Anki"))
+    card = lambda note, kana, lesson: {"note": note, "fields": {"K": {"value": kana}, "E": {"value": ""}},
+                                       "type": 0, "interval": 0, "deckName": f"JFBP::Lesson {lesson}"}
+    deck = tmp_path / "jfbp.json"
+    deck.write_text(json.dumps({"cards": [card(1, "えいが", 2), card(2, "しごと", 3)]}), encoding="utf-8")
+    cfg = {"textbooks": {"jfbp-r4-kana": [2]}, "sources": [
+        {"deck": "JFBP", "file": str(deck), "textbook": "jfbp-r4-kana", "word_field": "K",
+         "meaning_field": "E", "include": "lessons", "lesson_pattern": r"Lesson (\d+)"}]}
+    snap = P.build(cfg)
+    readings = {w["reading"] for w in snap["words"]}
+    assert "えいが" in readings and "しごと" not in readings           # only the chosen lesson's words
+    assert snap["textbooks"]["jfbp-r4-kana"] == [2] and "no.possession" in snap["grammar"]

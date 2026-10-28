@@ -14,7 +14,7 @@ import threading
 import time
 from datetime import datetime
 
-from . import display, generate, grammar, ime, morph, practice, production, validator
+from . import anki, display, generate, grammar, ime, morph, practice, production, validator
 from . import profile as profile_store
 from .profile import SNAPSHOT_PATH, Profile
 
@@ -43,12 +43,11 @@ def status() -> dict:
     if p is None:
         return {"available": False, "reason": NO_PROFILE}
     snap = p.snapshot
-    book = grammar.load_textbook(snap["textbook"])["textbook"]
+    books = {b["id"]: b for b in grammar.list_textbooks()}
     return {
         "available": True,
-        "textbook": book["title"],
-        "lessons_total": book.get("lessons_total", snap["lesson"]),
-        "lesson": snap["lesson"],
+        "textbooks": [{**books.get(book, {"id": book, "title": book, "short": book}), "lessons": lessons}
+                      for book, lessons in p.textbooks.items() if lessons],
         "built_at": snap.get("built_at"),
         "words": len(p.lemmas) + sum(1 for w in snap["words"] if w["lemma"].startswith("reading:")),
         "kanji": len(p.kanji),
@@ -56,16 +55,70 @@ def status() -> dict:
     }
 
 
-def rebuild(lesson: int | None = None) -> dict:
-    """Re-import from Anki (optionally after changing the finished lesson).
-    Raises anki.AnkiError if Anki isn't reachable."""
-    cfg = profile_store.load_config()
-    if lesson is not None:
-        cfg["lesson"] = int(lesson)
-    profile_store.save(profile_store.build(cfg))
-    if lesson is not None:   # only once the import worked, so config and profile agree
-        profile_store.set_config_lesson(lesson)
+def rebuild() -> dict:
+    """Re-import from Anki. Raises anki.AnkiError if Anki isn't reachable."""
+    profile_store.save(profile_store.build(profile_store.load_config()))
     return {**status(), "reading_gaps": reading_gaps()}   # profile() notices the new snapshot by its mtime
+
+
+def grammar_settings() -> dict:
+    """For Settings: every textbook with the lessons studied in it, and the app's
+    grammar points by category — each with where the books teach it and whether
+    the learner has it."""
+    cfg = profile_store.load_config()
+    selection = profile_store.config_textbooks(cfg)
+    on, off = set(cfg.get("grammar_on") or ()), set(cfg.get("grammar_off") or ())
+    books = grammar.list_textbooks()
+    known = grammar.known_concepts(selection, on, off)
+    taught = grammar.taught_in([b["id"] for b in books])
+    short = {b["id"]: b["short"] for b in books}
+    concepts, categories = grammar.load_concepts(), grammar.load_categories()
+    groups = {cat: [] for cat in categories}
+    for cid, c in concepts.items():
+        groups.setdefault(c.get("category", "other"), []).append({
+            "id": cid, "name": c["name"], "gloss": c["gloss"], "example": show(c.get("example", "")),
+            "known": cid in known,
+            "taught": [{"book": b, "short": short[b], "lesson": n} for b, n in taught.get(cid, [])]})
+    return {"books": [{**b, "lessons": selection.get(b["id"], [])} for b in books],
+            "on": sorted(on), "off": sorted(off),
+            "categories": [{"id": cat, "name": categories.get(cat, cat.title()), "concepts": items}
+                           for cat, items in groups.items() if items]}
+
+
+def set_grammar(textbooks: dict, on: list, off: list) -> dict:
+    """Save the lessons studied in each book and the grammar adjustments. Grammar
+    applies at once; the lessons' textbook words need a re-import, done now if
+    Anki is reachable."""
+    textbooks = {book: sorted({int(n) for n in lessons}) for book, lessons in textbooks.items() if lessons}
+    cfg = profile_store.load_config()
+    lessons_changed = profile_store.config_textbooks(cfg) != textbooks
+    profile_store.save_config_grammar(textbooks, on, off)
+    words_updated = False
+    if lessons_changed:
+        try:
+            rebuild()
+            words_updated = True
+        except anki.AnkiError:
+            pass
+    p = profile()
+    if p is not None and not words_updated:   # grammar only, in the existing profile
+        snap = {k: v for k, v in p.snapshot.items() if k not in ("textbook", "lesson", "lessons")}
+        snap.update(textbooks=textbooks, grammar=sorted(grammar.known_concepts(textbooks, on, off)))
+        profile_store.save(snap)
+    return {**status(), "words_stale": lessons_changed and not words_updated}
+
+
+def _lesson_ranges(lessons: list) -> str:
+    """[1, 2, 3, 5, 7, 8] → "1–3, 5, 7–8"."""
+    out, run = [], []
+    for n in sorted(lessons):
+        if run and n != run[-1] + 1:
+            out.append(f"{run[0]}–{run[-1]}" if len(run) > 1 else str(run[0]))
+            run = []
+        run.append(n)
+    if run:
+        out.append(f"{run[0]}–{run[-1]}" if len(run) > 1 else str(run[0]))
+    return ", ".join(out)
 
 
 def reading_gaps(p: Profile | None = None) -> list:
@@ -107,9 +160,11 @@ def describe() -> str:
     p = profile()
     if p is None:
         return "a beginner"
-    title = grammar.load_textbook(p.snapshot["textbook"])["textbook"]["title"]
-    return (f"a beginner who has finished lesson {p.snapshot['lesson']} of {title} "
-            f"(about {status()['words']} words; polite です/ます style only)")
+    studied = " and ".join(f"lessons {_lesson_ranges(b['lessons'])} of {b['title']}"
+                           for b in status()["textbooks"]) or "no textbook lessons yet"
+    return (f"a beginner who has studied {studied} "
+            f"(about {status()['words']} words, {len(p.grammar)} grammar points; "
+            "polite です/ます style only)")
 
 
 def _time_of_day() -> str:
@@ -170,11 +225,14 @@ def choose_targets(events: list, rng: random.Random | None = None,
     if p is None:
         return []
     concepts = _cache["concepts"]
-    book = grammar.load_textbook(p.snapshot["textbook"])
-    # grammar from the newest lessons first (the least automatic); skip
-    # word-like concepts and the bare copula, which every sentence uses
-    by_lesson = sorted(((int(n), cid) for n, ids in book["lessons"].items() for cid in ids
-                        if cid in p.grammar), reverse=True)
+    # grammar from the newest lessons first (the least automatic) — how far into
+    # its book a point is first taught, across the learner's books; points turned
+    # on by hand count as the newest. Skip word-like concepts and the bare copula,
+    # which every sentence uses.
+    totals = {b["id"]: b["lessons_total"] or 1 for b in grammar.list_textbooks()}
+    taught = grammar.taught_in(p.textbooks)
+    depth = {cid: min(n / totals.get(b, 1) for b, n in places) for cid, places in taught.items()}
+    by_lesson = sorted(((depth.get(cid, 2.0), cid) for cid in p.grammar), reverse=True)
     gram = [("grammar", cid) for _, cid in by_lesson
             if concepts.get(cid, {}).get("enforced_by") != "vocabulary" and cid != "copula.desu"]
     words = [("word", w) for w in p.word_list()]

@@ -74,11 +74,24 @@ def learner_status():
     return learner.status()
 
 
+@app.get("/api/learner/grammar")
+def learner_grammar():
+    """Studied lessons and every grammar point, for the Settings checklist."""
+    return learner.grammar_settings()
+
+
+@app.post("/api/learner/grammar")
+def learner_grammar_save(body: dict = Body(...)):
+    """{"textbooks": {id: [lessons]}, "on": [id…], "off": [id…]}: grammar applies at
+    once; the lessons' words are re-imported if Anki is reachable ("words_stale" if not)."""
+    return learner.set_grammar(body.get("textbooks") or {}, body.get("on") or [], body.get("off") or [])
+
+
 @app.post("/api/learner/build")
-def learner_build(body: dict = Body(...)):
-    """Update the learner profile from Anki; body may set {"lesson": n}."""
+def learner_build():
+    """Update the learner profile from Anki."""
     try:
-        return learner.rebuild(body.get("lesson"))
+        return learner.rebuild()
     except anki.AnkiError as e:
         msg = ("Couldn't reach Anki — open Anki (with AnkiConnect installed) and try again."
                if "can't reach AnkiConnect" in str(e) else f"Anki error: {e}")

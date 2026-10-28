@@ -113,7 +113,6 @@
           <h3><svg class="icon"><use href="/static/icons.svg#user-round"/></svg> You</h3>
           <label>Name <input id="set-name" type="text" placeholder="Your name"></label>
           <label>Interests <input id="set-interests" type="text" placeholder="anime, cooking, travel…"></label>
-          <label>Textbook lesson finished <select id="set-lesson"></select></label>
           <p class="sub"><b>What you know</b> (from Anki + your textbook): <span id="learner-status">…</span></p>
           <div class="anki-row">
             <button class="btn small" id="anki-sync" type="button"><svg class="icon"><use href="/static/icons.svg#layers"/></svg> Update from Anki</button>
@@ -140,6 +139,33 @@
           <label class="row"><input type="checkbox" id="set-autotranslate"> Auto-translate tutor messages</label>
           <button id="save-settings" class="btn primary">Save</button>
           <p id="settings-saved" class="saved hidden">Saved ✓</p>
+        </div>
+        <div class="card wide" id="grammar-card">
+          <div class="g-title">
+            <h3><svg class="icon"><use href="/static/icons.svg#graduation-cap"/></svg> Grammar</h3>
+            <div class="seg" id="g-view">
+              <button type="button" data-view="list" class="on">List</button>
+              <button type="button" data-view="graph">Graph</button>
+            </div>
+          </div>
+          <p class="sub">Choose the lessons you've studied in each textbook you use. Each lesson unlocks the
+            grammar it teaches (and its words); the partner only uses grammar that's on, and practice targets
+            come from it.</p>
+          <div id="g-list">
+            <div id="g-books"></div>
+            <p class="sub">Grammar points — turn off what isn't solid yet, or turn on what you've picked up
+              elsewhere.</p>
+            <div id="g-points"></div>
+          </div>
+          <div id="g-graph" class="hidden">
+            <p class="sub">Each line is a lesson teaching a grammar point. Click a lesson to choose it, or a point
+              to turn it on or off; hover to trace its lines.</p>
+            <div class="gg-wrap"></div>
+          </div>
+          <div class="anki-row">
+            <button class="btn small primary" id="g-save" type="button">Save grammar</button>
+            <span id="g-msg" class="sub"></span>
+          </div>
         </div>
         <div class="card">
           <h3><svg class="icon"><use href="/static/icons.svg#shield-alert"/></svg> Your data</h3>

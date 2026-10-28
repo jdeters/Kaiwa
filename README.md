@@ -5,9 +5,12 @@ actually know. It reads your Anki decks and your textbook progress, and every
 reply is checked against them before you see it.
 
 - **Your vocabulary**: imported from Anki through AnkiConnect: the cards you've
-  studied, plus every word from the textbook lessons you've finished.
-- **Your grammar**: unlocked lesson by lesson from a textbook mapping
-  (currently *Japanese for Busy People I*, Revised 4th Edition, Kana Version).
+  studied, plus every word from the textbook lessons you've studied.
+- **Your grammar**: the app has its own grammar scheme; each textbook maps its
+  lessons onto it. Pick the lessons you've studied in any of the mapped books
+  (currently *Japanese for Busy People I*, Revised 4th Edition, Kana Version),
+  and turn single grammar points on or off in Settings → Grammar. A new book is
+  one mapping file in [content/textbooks/](content/textbooks/).
 - **Checked replies**: Claude drafts each reply. A checker (UniDic morphology
   plus grammar rules) rejects anything outside what you know, and Claude
   rewrites it with specific feedback.
@@ -56,8 +59,10 @@ open, and build your learner profile:
 
 The first build creates `data/learner.yaml` from
 [content/learner.example.yaml](content/learner.example.yaml). Edit it to match
-your decks and the textbook lesson you've reached, then build again. Rebuild
-whenever you've studied more.
+your decks and the textbook lessons you've studied (or choose lessons later in
+Settings → Grammar), then build again. Rebuild whenever you've studied more. To
+keep a deck's words after deleting it from Anki, export it first:
+`.venv/bin/python -m server.learner export-deck "<deck>"`.
 
 ```bash
 ./run.sh            # starts VOICEVOX + the app → http://localhost:8130

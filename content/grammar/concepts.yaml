@@ -1,7 +1,7 @@
-# Canonical grammar concepts — textbook-independent.
-#
-# Each concept has a stable id. Textbook files (content/textbooks/) map lessons
-# to these ids. `requires` lists hard prerequisites; teaching order lives in the
+# Canonical grammar concepts — textbook-independent: the app's own grammar
+# scheme. Each concept has a stable id and a category; textbook files
+# (content/textbooks/) map their lessons to these ids, so any number of books can
+# point at the same scheme. `requires` lists hard prerequisites; teaching order lives in the
 # textbook mapping, not here. Detection rules are added per concept once the
 # validator exists; concepts without one are enforced by prompt only.
 #
@@ -11,27 +11,43 @@
 # enforced_by: vocabulary — the concept is a set of words (demonstratives,
 # time words, どんな …) and is checked by the vocabulary list, not by detect().
 
+# Display order and names of the categories.
+categories:
+  nouns: "Nouns & です"
+  pointing: "の & pointing words"
+  time: "Time & numbers"
+  particles: Particles
+  requests: Requests
+  verbs: Verbs
+  adjectives: Adjectives
+  clauses: Connecting sentences
+  casual: Casual speech
+
 concepts:
 
   # ---------------------------------------------------------------- copula / nouns
   - id: copula.desu
+    category: nouns
     name: "N1 は N2 です"
     gloss: Polite copula — "N1 is N2".
     example: 私は学生です。
 
   - id: copula.desu.question
+    category: nouns
     name: "～ですか"
     gloss: Yes/no question with か.
     example: 田中さんですか。
     requires: [copula.desu]
 
   - id: copula.desu.negative
+    category: nouns
     name: "N じゃありません"
     gloss: Polite negative copula.
     example: これはペンじゃありません。
     requires: [copula.desu]
 
   - id: copula.alternative_question
+    category: nouns
     name: "N1 ですか、N2 ですか"
     gloss: Either/or question.
     example: コーヒーですか、紅茶ですか。
@@ -39,6 +55,7 @@ concepts:
     requires: [copula.desu.question]
 
   - id: topic.omission
+    category: nouns
     name: Topic omission
     gloss: Dropping an obvious topic (わたしは).
     example: スミスです。
@@ -46,27 +63,32 @@ concepts:
 
   # ---------------------------------------------------------------- の / demonstratives
   - id: no.affiliation
+    category: pointing
     name: "Company の person"
     gloss: の linking an organization and a person.
     example: ABC銀行の鈴木です。
 
   - id: no.possession
+    category: pointing
     name: "Person の N"
     gloss: Possessive の.
     example: これは私の傘です。
 
   - id: no.modifier
+    category: pointing
     name: "N1 の N2"
     gloss: Noun modifying a noun (place/time/category), e.g. にほんの くるま.
     example: 日本の車です。
 
   - id: demonstrative.kore
+    category: pointing
     name: "これ／それ／あれ"
     gloss: Standalone demonstrative pronouns.
     example: それは何ですか。
     enforced_by: vocabulary
 
   - id: demonstrative.kono
+    category: pointing
     name: "この／その／あの N"
     gloss: Demonstrative adjectives before a noun.
     example: このかばんはいくらですか。
@@ -75,17 +97,20 @@ concepts:
 
   # ---------------------------------------------------------------- time / numbers
   - id: time.ima
+    category: time
     name: "(いま) time です"
     gloss: Telling the time.
     example: 今、三時です。
     enforced_by: vocabulary
 
   - id: kara.made.time
+    category: time
     name: "N は T1 から T2 まで です"
     gloss: From/until with times.
     example: 銀行は九時から三時までです。
 
   - id: counter.quantity_request
+    category: time
     name: "N を number ください"
     gloss: Ordering a quantity with a counter (～つ, ～ほん, ～まい).
     example: りんごを二つください。
@@ -93,57 +118,67 @@ concepts:
 
   # ---------------------------------------------------------------- particles
   - id: particle.mo
+    category: particles
     name: "N も"
     gloss: "Also / too."
     example: これも千円です。
 
   - id: particle.to.and
+    category: particles
     name: "N1 と N2"
     gloss: Listing nouns ("and").
     example: パンと卵をください。
 
   - id: particle.to.with
+    category: particles
     name: "Person と"
     gloss: Doing something with someone.
     example: 友達と行きます。
 
   - id: particle.wo.object
+    category: particles
     name: "N を verb"
     gloss: Direct object.
     example: 寿司を食べます。
     requires: [verb.masu]
 
   - id: particle.ni.destination
+    category: particles
     name: "Place に いきます"
     gloss: Destination of movement verbs (いく／くる／かえる).
     example: 明日、京都に行きます。
     requires: [verb.masu]
 
   - id: particle.ni.time
+    category: particles
     name: "Specific time に"
     gloss: に with clock times, dates, days of the week.
     example: 七時に起きます。
     requires: [verb.masu]
 
   - id: particle.ni.target
+    category: particles
     name: "Person/place に verb"
     gloss: Indirect object / target (あう, でんわする, おしえる).
     example: 友達に電話します。
     requires: [verb.masu]
 
   - id: particle.de.location
+    category: particles
     name: "Place で verb"
     gloss: Location where an action happens.
     example: 公園でテニスをします。
     requires: [verb.masu]
 
   - id: particle.de.means
+    category: particles
     name: "Transportation で"
     gloss: Means of transport.
     example: 電車で行きます。
     requires: [verb.masu]
 
   - id: particle.kara.origin
+    category: particles
     name: "Place から きました"
     gloss: Point of origin.
     example: カナダから来ました。
@@ -151,40 +186,47 @@ concepts:
 
   # ---------------------------------------------------------------- requests
   - id: request.kudasai
+    category: requests
     name: "N を ください"
     gloss: Asking for an item.
     example: 水をください。
 
   - id: request.onegaishimasu
+    category: requests
     name: "N を おねがいします"
     gloss: Polite ordering / requesting.
     example: コーヒーをお願いします。
 
   # ---------------------------------------------------------------- verbs (polite)
   - id: verb.masu
+    category: verbs
     name: "～ます"
     gloss: Polite non-past affirmative (present / future / habitual).
     example: 毎日コーヒーを飲みます。
 
   - id: verb.masen
+    category: verbs
     name: "～ません"
     gloss: Polite non-past negative.
     example: テレビを見ません。
     requires: [verb.masu]
 
   - id: verb.mashita
+    category: verbs
     name: "～ました"
     gloss: Polite past affirmative.
     example: 昨日、映画を見ました。
     requires: [verb.masu]
 
   - id: verb.masendeshita
+    category: verbs
     name: "～ませんでした"
     gloss: Polite past negative.
     example: 何も食べませんでした。
     requires: [verb.mashita, verb.masen]
 
   - id: negative.nanimo
+    category: verbs
     name: "なにも + negative"
     gloss: Nothing / not anything (also どこにも, だれも).
     example: 何も買いませんでした。
@@ -192,6 +234,7 @@ concepts:
     requires: [verb.masen]
 
   - id: adverb.frequency_negative
+    category: verbs
     name: "あまり／ぜんぜん + negative"
     gloss: "Not very often / not at all."
     example: あまりテレビを見ません。
@@ -199,12 +242,14 @@ concepts:
     requires: [verb.masen]
 
   - id: time.relative
+    category: verbs
     name: Relative time expressions
     gloss: きのう, あした, こんしゅう, らいねん … used without に.
     example: 来週、大阪に行きます。
     enforced_by: vocabulary
 
   - id: habitual
+    category: verbs
     name: Habitual action
     gloss: まいにち / まいあさ + ます form for routine actions.
     example: 毎朝ジョギングをします。
@@ -213,116 +258,138 @@ concepts:
 
   # ---------------------------------------------------------------- adjectives
   - id: adj.i.predicate
+    category: adjectives
     name: "い-adj です"
     gloss: い-adjective as predicate, non-past.
     example: このケーキはおいしいです。
 
   - id: adj.na.predicate
+    category: adjectives
     name: "な-adj です"
     gloss: な-adjective as predicate, non-past.
     example: この町は静かです。
 
   - id: adj.i.attributive
+    category: adjectives
     name: "い-adj + N"
     gloss: い-adjective modifying a noun.
     example: 新しい靴を買いました。
 
   - id: adj.na.attributive
+    category: adjectives
     name: "な-adj な + N"
     gloss: な-adjective modifying a noun.
     example: 有名なレストランです。
 
   - id: adj.i.negative
+    category: adjectives
     name: "い-adj くないです"
     gloss: い-adjective non-past negative (いい → よくないです).
     example: 今日は寒くないです。
     requires: [adj.i.predicate]
 
   - id: adj.na.negative
+    category: adjectives
     name: "な-adj じゃありません"
     gloss: な-adjective non-past negative.
     example: この部屋は静かじゃありません。
     requires: [adj.na.predicate, copula.desu.negative]
 
   - id: question.donna
+    category: adjectives
     name: "どんな N"
     gloss: "What kind of N?"
     example: どんなところですか。
     enforced_by: vocabulary
 
-  # ---------------------------------------------------------------- later lessons (not yet unlocked)
-  # Listed so the validator can name what it blocks.
+  # ---------------------------------------------------------------- beyond the basics
+  # Further grammar, in the category it belongs to.
   - id: adj.past
+    category: adjectives
     name: "Adjective past (～かったです／～でした)"
     gloss: Past tense of adjectives.
     example: 昨日は寒かったです。
 
   - id: copula.past
+    category: nouns
     name: "N でした"
     gloss: Polite past copula.
     example: 昨日は休みでした。
 
   - id: particle.ga.subject
+    category: particles
     name: "N が"
     gloss: Subject marker (with あります／います, すき, わかる …).
     example: 庭に犬がいます。
 
   - id: particle.ya
+    category: particles
     name: "N1 や N2"
     gloss: Non-exhaustive listing ("A, B, and so on").
     example: パンや果物を買いました。
 
   - id: nominalizer.no
+    category: clauses
     name: "Verb の"
     gloss: Turning a verb phrase into a noun (みるのが すきです).
     example: 映画を見るのが好きです。
 
   - id: conj.kara.because
+    category: clauses
     name: "Clause から、clause"
     gloss: Reason clause ("because").
     example: 暑いですから、窓を開けます。
 
   - id: casual.copula
+    category: casual
     name: "Plain だ"
     gloss: Casual copula.
     example: 今日は休みだ。
 
   - id: casual.verb_past
+    category: casual
     name: "Plain past (～た)"
     gloss: Casual past verb form.
     example: 昨日、映画を見た。
 
   - id: conj.ga.but
+    category: clauses
     name: "Clause が、clause"
     gloss: Contrastive "but".
     example: 行きましたが、何も買いませんでした。
 
   - id: existence.arimasu_imasu
+    category: verbs
     name: "あります／います"
     gloss: Existence and location.
     example: 机の上に本があります。
 
   - id: verb.dictionary
+    category: verbs
     name: Dictionary form
     gloss: Plain non-past verb form.
     example: 見るのが好きです。
 
   - id: verb.mashou
+    category: verbs
     name: "～ましょう／～ませんか"
     gloss: Suggestions and invitations.
     example: 一緒に行きましょう。
 
   - id: verb.tai
+    category: verbs
     name: "～たいです"
     gloss: Wanting to do something.
     example: 寿司を食べたいです。
 
   - id: verb.te
+    category: verbs
     name: て-form
     gloss: Connective form and its uses (てください, ています …).
     example: ちょっと待ってください。
 
   - id: verb.nai
+    category: verbs
     name: ない-form
     gloss: Plain negative and ないでください.
     example: 写真を撮らないでください。
