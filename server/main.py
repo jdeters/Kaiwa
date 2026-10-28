@@ -271,6 +271,13 @@ def _correct_message(msg: dict) -> dict:
         prev = _prev_partner(msg)
         context = (f"They were replying to their conversation partner, who said: {prev}\n"
                    "Use it to understand what the student meant.\n" if prev else "")
+        # who they're talking to, for coaching on register (a shop clerk vs a friend)
+        session = db.get_session(msg["session_id"]) or {}
+        scen = session.get("scenario") or {}
+        who = (f"{scen.get('ai_role', '')} ({scen.get('setting', '')})"
+               if scen.get("ai_role") and session.get("mode") != "free_chat"
+               else "a friend, in a relaxed chat")
+        context = f"They are talking to: {who}\n" + context
         result = llm.chat_json(
             prompts.CORRECTION_PROMPT.format(learner=learner.describe(), text=msg["text"], context=context,
                                              spoken=prompts.SPOKEN_NOTE if spoken else ""), settings())
@@ -289,6 +296,9 @@ def _correct_message(msg: dict) -> dict:
             e["right"] = learner.show(e.get("right", ""))
             e["explanation"] = learner.show_quoted(e.get("explanation", ""))
         result["praise"] = learner.show_quoted(result.get("praise", ""))
+        # naturalness tips: shown, never counted as mistakes or tracked
+        result["coaching"] = [{"natural": learner.show(t["natural"]), "tip": learner.show_quoted(t.get("tip", ""))}
+                              for t in result.get("coaching") or [] if t.get("natural")][:2]
         normalized = result.pop("normalized", "") or msg["text"]   # internal: kanji spelling for analysis
         db.set_message_correction(msg["id"], result)
         if result.get("has_errors"):
@@ -419,11 +429,13 @@ def end_session(sid: int):
     transcript = "\n".join(
         f"{'Partner' if m['role'] == 'assistant' else 'Student'}: {m['text']}" for m in msgs
     )
-    corrections = []
+    corrections, coaching = [], []
     for m in msgs:
         if m.get("correction") and m["correction"].get("has_errors"):
             for e in m["correction"]["errors"]:
                 corrections.append(f"{e.get('wrong')} → {e.get('right')} ({e.get('explanation')})")
+        for t in (m.get("correction") or {}).get("coaching") or []:
+            coaching.append(f"{m['text']} → more natural: {t.get('natural')} ({t.get('tip')})")
     summary = {}
     if any(m["role"] == "user" for m in msgs):
         scen = session.get("scenario") or {}
@@ -432,7 +444,8 @@ def end_session(sid: int):
         summary = llm.chat_json(
             prompts.SUMMARY_PROMPT.format(learner=learner.describe(), scene=scene,
                                           transcript=transcript[-4000:],
-                                          corrections="\n".join(corrections) or "none"),
+                                          corrections="\n".join(corrections) or "none",
+                                          coaching="\n".join(coaching) or "none"),
             settings(),
         )
     summary.setdefault("summary", "Session complete — nice work showing up to practice!")

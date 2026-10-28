@@ -16,6 +16,7 @@ Return ONLY JSON with this exact shape:
     {{"wrong": "the incorrect fragment", "right": "the corrected fragment", "explanation": "ONE short English sentence explaining why", "category": "particle|verb form|word choice|word order|politeness|spelling|other"}}
   ],
   "praise": "ONE short encouraging English sentence about what they did well",
+  "coaching": [{{"natural": "the whole message as a native speaker would naturally say it here", "tip": "ONE short English sentence on what makes that more natural"}}],
   "normalized": "the student's message exactly as they meant it — the same words, the same mistakes, nothing fixed — but re-spelled in standard Japanese orthography with kanji where normal",
   "misheard": [{{"heard": "a garbled fragment as transcribed", "probably": "what the student most likely said, written exactly as it appears in normalized"}}],
   "particles": [{{"particle": "に", "use": "one use id from the list below"}}]
@@ -41,7 +42,15 @@ Rules:
   Japanese word in "right" even if the student hasn't learned it, and say so in the explanation.
 - If the message is in English or not Japanese, set has_errors=false, errors=[], and praise to a gentle nudge to try Japanese.
 - Maximum 3 errors (most important first).
-IMPORTANT: "explanation" and "praise" MUST be written in ENGLISH.
+- "coaching" goes beyond errors: would a native speaker say it this way, to this person? Up to 2
+  tips, most useful first; [] when it already sounds natural (it often will — don't nitpick).
+  Look at: word order (time before place, the topic first); particles that are grammatical but
+  odd here; words a native wouldn't pick; saying more than Japanese needs (repeating 私は or the
+  question's words, where a short answer is normal — a bare-noun answer can be perfectly natural);
+  and whether it fits who they're talking to — too casual or blunt for a shop clerk or someone
+  just met, too stiff for a friend. Never repeat something already in "errors". In "natural",
+  stay within what the student has learned where possible.
+IMPORTANT: "explanation", "praise" and "tip" MUST be written in ENGLISH.
 Japanese fragments may be quoted inside them, but the sentence itself must be English.
 Write any Japanese you quote inside English text in hiragana/katakana only (the student reads kana).
 """
@@ -90,6 +99,9 @@ Conversation transcript:
 
 Corrections made during the session:
 {corrections}
+
+Tips on sounding more natural (not mistakes):
+{coaching}
 
 Return ONLY JSON:
 {{

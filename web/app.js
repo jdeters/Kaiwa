@@ -378,6 +378,10 @@ async function queueCorrection(mid, userDiv) {
         ).join("") +
         (c.praise ? `<div class="praise">${icon("trophy")} ${esc(c.praise)}</div>` : "");
     }
+    // how a native speaker would say it, beyond mistakes (not counted as mistakes)
+    if ((c.coaching || []).length) div.innerHTML += c.coaching.map(t =>
+      `<div class="coach">${icon("sparkles")} More natural: <span class="natural">${esc(t.natural)}</span>` +
+      (t.tip ? `<br><span class="why">${esc(t.tip)}</span>` : "") + `</div>`).join("");
     // spoken messages: words speech recognition may have gotten wrong (not counted as mistakes)
     if ((c.misheard || []).length) div.innerHTML += c.misheard.map(m =>
       `<div class="misheard">${icon("mic")} Possibly misheard: <span class="wrong">${esc(m.heard)}</span>` +

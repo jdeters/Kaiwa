@@ -161,6 +161,10 @@ ruby rt { font-size: .55em; color: var(--accent); font-weight: 600; }
 .correction.fix .right { color: var(--green); font-weight: 700; }
 .correction.fix .why { color: var(--sub); font-size: .78rem; }
 .correction .praise { color: var(--indigo); font-size: .78rem; margin-top: 5px; }
+.correction .coach { color: var(--ink); font-weight: 400; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.correction .coach .icon { width: 14px; height: 14px; vertical-align: -2px; color: var(--indigo); }
+.correction .coach .natural { color: var(--indigo); font-weight: 700; }
+.correction .coach .why { color: var(--sub); font-size: .78rem; }
 
 .typing { display: inline-block; }
 .typing span { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--sub); margin-right: 3px; animation: blink 1.2s infinite; }
