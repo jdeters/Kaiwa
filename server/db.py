@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS fluency_attempts (   -- R4: metrics of each spoken at
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER NOT NULL,
     scene_id INTEGER,
-    task_type TEXT NOT NULL,       -- retell | exchange_turn | reading | listening
+    task_type TEXT NOT NULL,       -- retell | exchange_turn | reading | listening | warmup_drill (what was heard)
     attempt INTEGER NOT NULL,      -- 1, 2, 3 for the retells of one scene
     ts REAL NOT NULL,
     transcript TEXT,

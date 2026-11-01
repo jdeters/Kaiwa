@@ -7,9 +7,11 @@ FSRS-4.5/5 power-law forgetting curve R(t, S) = (1 + 19/81 · t/S)^-0.5, so
 R(S, S) = 0.9. AnkiConnect doesn't expose FSRS stability, so a card's current
 interval stands in for S: Anki schedules reviews at about the 90%-recall point.
 
-A grammar point, or a word known only from the textbook, qualifies once the
-chapter that teaches it was completed at least `grammar_min_days_since_chapter`
-days ago. Thresholds come from content/fluency.yaml (see the notes there).
+A grammar point qualifies once the chapter that teaches it was completed at
+least `grammar_min_days_since_chapter` days ago. A word known only from the
+textbook (no Anki card) has no evidence of being known, so it doesn't qualify
+while `word_requires_anki_card` is on; it stays in the profile, and the
+report lists it. Thresholds come from content/fluency.yaml (see the notes there).
 """
 import time
 from datetime import date
@@ -55,10 +57,13 @@ def lesson_eligible(completed: date | None, today: date, cfg: dict) -> bool:
 
 
 def record_eligible(rec: dict, cfg: dict, now: float, lesson_dates: dict, today: date) -> bool:
-    """A word or phrase from the profile: any of its Anki cards qualifies, or a
-    textbook chapter that teaches it does. lesson_dates: {book: {lesson: date}}."""
+    """A word or phrase from the profile: any of its Anki cards qualifies, or
+    (only with word_requires_anki_card off) a textbook chapter that teaches it.
+    lesson_dates: {book: {lesson: date}}."""
     if any(card_eligible(c, cfg, now)[0] for c in rec.get("cards", ())):
         return True
+    if cfg["word_requires_anki_card"]:
+        return False
     return any(lesson_eligible(lesson_dates.get(book, {}).get(int(n)), today, cfg)
                for book, n in rec.get("textbook_lessons", ()))
 
@@ -85,7 +90,9 @@ def eligible_snapshot(snapshot: dict, cfg: dict, lesson_dates: dict, known_gramm
     out = {**snapshot, "words": words, "phrases": phrases,
            "grammar": sorted(known_grammar(lessons)),
            "kana_spellings": {k: v for k, v in snapshot.get("kana_spellings", {}).items() if k in kept_kana}}
+    textbook_only = sorted(w["reading"] for w in snapshot["words"] if not w.get("cards"))
     report = {"words": len(words), "words_total": len(snapshot["words"]),
+              "textbook_only": textbook_only,     # no Anki evidence: kept for adding back later
               "phrases": len(phrases), "grammar": len(out["grammar"]),
               "grammar_total": len(snapshot["grammar"]), "lessons": lessons}
     return out, report

@@ -22,18 +22,22 @@ _lock = threading.Lock()
 
 
 def make_scene(client, model: str, setting: str | None = None, cast: list = (),
-               rng: random.Random | None = None, targets: list | None = None) -> dict | None:
+               rng: random.Random | None = None, targets: list | None = None,
+               pool: bool = False) -> dict | None:
     """A validated scene (R2) for the current eligible material, stored for reuse.
-    Returns None only if generation and every cached scene fail."""
+    targets: given, or a pool from the R5 queue (pool: the scene picks the
+    ones that fit). Returns None only if generation and every cached scene fail."""
     rng = rng or random.Random()
     profile, cfg = learner.eligible(), config.load()
     concepts = learner._cache["concepts"]
-    targets = targets if targets is not None else scene.select_targets(profile, cfg, rng, db.fluency_events())
+    pool = pool or targets is None
+    targets = targets if targets is not None else scene.select_targets(profile, cfg, rng, db.fluency_events(),
+                                                                       pool=True)
     draft = scene.claude_drafter(client, model, scene.scene_system_prompt(profile, concepts))
     entries = []
     out = scene.generate_scene(draft, profile, targets, cfg, setting=setting or rng.choice(DEFAULT_SETTINGS),
                                cast=list(cast), concepts=concepts, cached=db.cached_scenes(),
-                               log=entries.append)
+                               log=entries.append, pool=pool)
     if out and out["status"] != "fallback":
         out["id"] = db.add_scene(out)
     for e in entries:
@@ -57,8 +61,8 @@ def new_session(client, model: str, *, asr_up: bool, tts_up: bool, voices: list,
     profile = learner.eligible()
     concepts = learner._cache["concepts"]
     evs = db.fluency_events()
-    targets = scene.select_targets(profile, cfg, rng, evs)
-    # the warm-up: the scene's word targets, then the next words by priority
+    targets = scene.select_targets(profile, cfg, rng, evs, pool=True)   # the scene picks what fits
+    # the warm-up: the scene's candidate words, then the next words by priority
     words, _ = scene.candidates(profile, concepts)
     first = [t["item"] for t in targets if t["kind"] == "word"]
     rest = [w for w in words if w not in first]
@@ -94,7 +98,7 @@ def prepare(sid: int, client, model: str, voices: list, rng: random.Random):
     targets = plan["targets"]
     problems = []                                   # (subsystem, detail, phases to drop)
     try:
-        sc = make_scene(client, model, rng=rng, targets=targets)
+        sc = make_scene(client, model, rng=rng, targets=targets, pool=True)
     except Exception as e:
         problems.append(("llm", f"scene generation failed: {e}", ()))
         sc = scene.fallback_scene(profile, targets, db.cached_scenes(), concepts)
@@ -109,6 +113,7 @@ def prepare(sid: int, client, model: str, voices: list, rng: random.Random):
         names = set(sc.get("cast", [])) | ({learner_name()} - {""})
         line_toks = [morph.tokenize(l["japanese"]) for l in sc["lines"]]
         covered = [t for t in targets if any(scene.mentions(toks, t, profile) for toks in line_toks)]
+        found["targets"] = covered                  # what this scene practices, of the pool
         draft = tasks.claude_json(client, model, scene.scene_system_prompt(profile, concepts), tasks.TASKS_SCHEMA)
         try:
             entries = []
@@ -252,9 +257,12 @@ def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
     transcript = None
     if audio is not None:
         audio = stt.clip(audio, cfg["drill_response_s"])
+        # single words are hard for Whisper with no context: the drill's words, as
+        # its prompt, steer it toward them (any of ~30, not this answer)
+        vocab = "、".join(x["answer"] for x in plan["drills"] if x["kind"] == "word")
         try:
             onset_s = stt.speech_onset(audio)
-            transcript = stt.transcribe(audio) if onset_s is not None else ""
+            transcript = stt.transcribe(audio, context=vocab) if onset_s is not None else ""
         except Exception as e:
             _asr_failed(sid, f"drill recognition failed: {e}")
             return {"asr_failed": True, "answer": d.get("answer"), "label": d.get("label")}
@@ -266,8 +274,13 @@ def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
         onset_s, correct = cfg["drill_response_s"], False
     ev = events.response(sid, "warmup_drill", prompt_end, prompt_end + onset_s, item_id=d["item"], correct=correct)
     db.add_response(ev)
+    check = _audio_check(audio) if audio is not None else None
+    # what was heard, for checking recognition (the event itself has no transcript)
+    db.add_attempt(sid, "warmup_drill", index + 1, {"item": d["item"], "correct": correct,
+                                                     "latency_ms": ev.latency_ms, "audio": check},
+                   transcript=transcript or "")
     return {"latency_ms": ev.latency_ms, "correct": correct, "transcript": transcript, "heard": onset_heard,
-            "audio": _audio_check(audio) if audio is not None else None,
+            "audio": check,
             "answer": d.get("answer"), "answer_tokens": ruby(d.get("answer", ""), d.get("reading") or None),
             "label": d.get("label"), "cue": d.get("cue")}
 

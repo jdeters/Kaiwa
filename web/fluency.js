@@ -8,6 +8,7 @@ const flu = {
   sid: null, v: null, epoch: 0,   // epoch: bumped on every render, so stale async steps stop
   mic: null, rec: null, audio: null, timers: [], offs: [],   // offs: listeners to remove on re-render
   drill: 0, order: null, warmupEnd: null, question: 0, lastReply: null,   // order: drill queue → plan index
+  results: [], pending: [],      // warm-up results, shown together when it ends
 };
 const FLU_PHASES = [["warmup", "Warm-up"], ["listening", "Listen"], ["comprehension", "Questions"],
                     ["retell", "Retell"], ["exchange", "Talk"]];
@@ -45,7 +46,8 @@ async function fluStart() {
     const r = await fetch("/api/fluency/sessions", { method: "POST" });
     v = await r.json();
     if (!r.ok) { $("#flu-body").innerHTML = `<div class="scene-card">⚠️ ${esc(v.error || "Couldn't start")}</div>`; return; }
-    Object.assign(flu, { sid: v.session_id, drill: 0, order: null, warmupEnd: null, question: 0, lastReply: null });
+    Object.assign(flu, { sid: v.session_id, drill: 0, order: null, warmupEnd: null, question: 0, lastReply: null,
+                         results: [], pending: [] });
   }
   flu.micBlocked = !micOk;
   $("#flu-furigana").checked = state.settings.furigana !== false;
@@ -121,7 +123,6 @@ function fluWarmup(v) {
         <span class="sub">Say the Japanese, out loud, as fast as you can.</span></div>
       <div id="flu-cue" class="flu-cue"></div>
       <div id="flu-result" class="flu-result"></div>
-      <div id="flu-last" class="flu-result sub"></div>
     </div>`;
   const clock = () => {
     const left = Math.max(0, flu.warmupEnd - performance.now());
@@ -140,7 +141,7 @@ function fluWarmup(v) {
 
   const next = async () => {
     if (ep !== flu.epoch) return;
-    if (clock() <= 0 || flu.drill >= flu.order.length) return fluAct("complete");
+    if (clock() <= 0 || flu.drill >= flu.order.length) return fluWarmupDone(ep);
     const index = flu.order[flu.drill], d = flu.v.plan.drills[index];
     $("#flu-cue").innerHTML = `<div class="flu-kind">${d.kind === "grammar" ? esc(d.label) : "word"}</div>
       <div class="flu-prompt">${esc(d.cue)}</div>`;
@@ -157,13 +158,15 @@ function fluWarmup(v) {
       flu.drill++;
       fd.set("prompt_end", promptEnd + rec.offsetS);
       fd.append("audio", new Blob([rec.wav], { type: "audio/wav" }), "a.wav");
-      // recognition takes a moment: the next prompt comes at once, this one's result follows
-      post().then(r => {
-        if (ep !== flu.epoch) return;
-        if (r.asr_failed) { flu.v.plan.asr = false; return fluRender(flu.v); }   // self-checked from here on
-        $("#flu-last").innerHTML = `<span class="sub">Previous:</span> ` + fluDrillResult(r);
-      });
-      setTimeout(next, 300);
+      // recognition takes a moment: the next prompt comes at once; results are shown at the end
+      flu.pending.push(post().then(r => {
+        if (r.asr_failed) {                        // self-checked from here on
+          if (ep === flu.epoch) { flu.v.plan.asr = false; fluRender(flu.v); }
+          return;
+        }
+        flu.results.push(r);
+      }));
+      setTimeout(next, 500);
     } else {
       await fluPress($("#flu-result"));
       if (ep !== flu.epoch) return;
@@ -171,24 +174,37 @@ function fluWarmup(v) {
       fd.append("correct", await fluSelfCheck(d));
       if (ep !== flu.epoch) return;
       flu.drill++;
-      const r = await post();
+      flu.results.push(await post());
       if (ep !== flu.epoch) return;
-      $("#flu-result").innerHTML = fluDrillResult(r);
-      setTimeout(next, 900);
+      next();
     }
   };
   next();
 }
 
-/* "motorbike — you said 「車」 ✗ 1.41 s · answer バイク" */
-function fluDrillResult(r) {
-  const said = r.transcript == null ? ""                               // self-checked
-    : r.heard ? `<span class="flu-heard">you said 「${esc(r.transcript || "…")}」</span>`
-    : fluMicWarning(r.audio) || `<span class="flu-heard">no answer heard</span>`;
-  return `${r.cue ? `<span class="flu-heard">${esc(r.cue)} —</span>` : ""} ${said}
-    <span class="${r.correct ? "good" : "miss"}">${icon(r.correct ? "check" : "x")}
-    ${r.heard === false ? "" : (r.latency_ms / 1000).toFixed(2) + " s"}</span>
-    <span class="flu-answer">${fluJa(r.answer_tokens, r.answer)}</span>`;
+/* the warm-up is over: every result in one table, then on to the scene */
+async function fluWarmupDone(ep) {
+  $("#flu-body").innerHTML = fluLoading("Checking your answers…");
+  await Promise.all(flu.pending);
+  if (ep !== flu.epoch) return;
+  const rs = flu.results;
+  const right = rs.filter(r => r.correct).length;
+  const lat = rs.filter(r => r.correct).map(r => r.latency_ms).sort((a, b) => a - b);
+  const median = lat.length ? lat[Math.floor(lat.length / 2)] / 1000 : null;
+  const row = r => {
+    const heard = r.transcript == null ? "<span class='sub'>self-checked</span>"
+      : r.heard ? esc(r.transcript || "…") : fluMicWarning(r.audio) || "<span class='sub'>no answer</span>";
+    return `<tr><td>${esc(r.cue || "")}</td><td>${fluJa(r.answer_tokens, r.answer)}</td><td>${heard}</td>
+      <td class="${r.correct ? "good" : "miss"}">${icon(r.correct ? "check" : "x")}</td>
+      <td>${r.heard === false ? "–" : (r.latency_ms / 1000).toFixed(2) + " s"}</td></tr>`;
+  };
+  $("#flu-body").innerHTML = `<div class="flu-card">
+    <div class="flu-top"><b>Warm-up: ${right} of ${rs.length}</b>
+      <span class="sub">${median == null ? "" : `median ${median.toFixed(2)} s when right`}</span></div>
+    <table class="flu-metrics flu-drills"><tr><th>Cue</th><th>Answer</th><th>Heard</th><th></th><th>Time</th></tr>
+      ${rs.map(row).join("")}</table>
+    <div class="flu-controls"><button class="btn primary" id="flu-next">Continue</button></div></div>`;
+  $("#flu-next").addEventListener("click", () => fluAct("complete"));
 }
 
 /* resolves on Space / Enter or a tap on el */

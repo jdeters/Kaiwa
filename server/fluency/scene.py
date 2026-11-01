@@ -35,21 +35,25 @@ SCENE_SCHEMA = {
 
 # ------------------------------------------------------------------ targets
 
-def select_targets(profile: Profile, cfg: dict, rng: random.Random | None = None, events=()) -> list:
+def select_targets(profile: Profile, cfg: dict, rng: random.Random | None = None, events=(),
+                   pool: bool = False) -> list:
     """`scene_target_words` words and `scene_target_grammar` grammar points from
-    the R5 priority queue (speed and consistency), given the learner's R3 events."""
+    the R5 priority queue (speed and consistency), given the learner's R3 events.
+    pool: `target_pool_factor` times as many, for the scene to choose from
+    (whichever fit together naturally; see check_scene)."""
     from . import scheduler
     rng = rng or random.Random()
     concepts = grammar.load_concepts()
     records = {w["lemma"]: w for w in profile.snapshot["words"]}
     words, gram = candidates(profile, concepts)
     stats = scheduler.item_stats(events, {**{w: "word" for w in words}, **{g: "grammar" for g in gram}}, cfg)
+    k = cfg["target_pool_factor"] if pool else 1
     out = []
-    for item in scheduler.pick(words, stats, cfg["scene_target_words"], cfg, rng):
+    for item in scheduler.pick(words, stats, cfg["scene_target_words"] * k, cfg, rng):
         out.append({"kind": "word", "item": item, "label": item.removeprefix("reading:"),
                     "meaning": records.get(item, {}).get("meaning", ""),
                     "reason": scheduler.reason(stats[item], cfg)})
-    for item in scheduler.pick(gram, stats, cfg["scene_target_grammar"], cfg, rng):
+    for item in scheduler.pick(gram, stats, cfg["scene_target_grammar"] * k, cfg, rng):
         c = concepts[item]
         out.append({"kind": "grammar", "item": item, "label": c["name"], "meaning": c["gloss"],
                     "example": c.get("example", ""), "reason": scheduler.reason(stats[item], cfg)})
@@ -119,14 +123,19 @@ def mentions(toks: list, target: dict, profile: Profile) -> bool:
 @dataclass
 class Check:
     violations: list = field(default_factory=list)   # "line N 「…」: problem"
-    missing: list = field(default_factory=list)      # target items not used
+    missing: list = field(default_factory=list)      # target items not used (that were needed)
+    used: list = field(default_factory=list)         # target items the scene uses
+    short: dict = field(default_factory=dict)        # {kind: how many more are needed} (a pool)
 
     @property
     def valid(self) -> bool:
         return not self.violations
 
 
-def check_scene(scene: dict, profile: Profile, targets: list, names: set, concepts: dict) -> Check:
+def check_scene(scene: dict, profile: Profile, targets: list, names: set, concepts: dict,
+                need: dict | None = None) -> Check:
+    """need: {kind: n}: targets is a pool and the scene must use n of each
+    kind (or all, if the pool has fewer). None: every target is needed."""
     out = Check()
     line_toks = []
     for n, line in enumerate(scene.get("lines") or [], 1):
@@ -136,7 +145,17 @@ def check_scene(scene: dict, profile: Profile, targets: list, names: set, concep
         line_toks.append(morph.tokenize(text))
     if not scene.get("lines"):
         out.violations.append("the scene has no lines")
-    out.missing = [t for t in targets if not any(mentions(toks, t, profile) for toks in line_toks)]
+    out.used = [t for t in targets if any(mentions(toks, t, profile) for toks in line_toks)]
+    unused = [t for t in targets if t not in out.used]
+    if need is None:
+        out.missing = unused
+        return out
+    for kind, n in need.items():
+        have = sum(1 for t in out.used if t["kind"] == kind)
+        want = min(n, sum(1 for t in targets if t["kind"] == kind))
+        if have < want:
+            out.short[kind] = want - have
+            out.missing += [t for t in unused if t["kind"] == kind]
     return out
 
 
@@ -151,6 +170,12 @@ def scene_system_prompt(profile: Profile, concepts: dict) -> str:
         "",
         "Rules:",
         "- A natural, everyday dialogue of 6–10 short lines, one or two sentences each.",
+        "- It must be believable: two people with a real reason to talk in this place, who they are "
+        "(coworkers, clerk and customer, friends…) consistent throughout. Every line answers or follows "
+        "from the one before; no non-sequiturs, no topic jumps, nothing a real person wouldn't say "
+        "there. Coherence comes first: leave out a practice item rather than force it in.",
+        "- Every line carries the conversation forward: no filler questions about obvious things "
+        "(\"Is that a receipt?\") just to fit a word in.",
         "- Polite です／ます style.",
         "- Standard Japanese spelling with kanji where normal; no romaji, no furigana.",
         "- Write numbers with Arabic digits: 3時, 2,000円.",
@@ -167,18 +192,31 @@ def scene_system_prompt(profile: Profile, concepts: dict) -> str:
         if c:
             lines.append(f"- {c['name']}: {c['gloss']} e.g. {c['example']}")
     lines += ["", "ALWAYS-ALLOWED WORDS: " + "、".join(generate._load_closed()), "",
-              "VOCABULARY (dictionary forms; readings in parentheses; kana-only entries may be "
+              "VOCABULARY (dictionary form, reading in parentheses, meaning; use each word only in "
+              "that meaning, never for a word that merely sounds the same; kana-only entries may be "
               "written in kanji if that's the normal spelling):",
-              "、".join(profile.vocab_for_prompt())]
+              "; ".join(profile.vocab_for_prompt(meanings=True))]
     return "\n".join(lines)
 
 
-def scene_request(targets: list, setting: str, cast: list) -> str:
+def scene_request(targets: list, setting: str, cast: list, need: dict | None = None) -> str:
+    """need: {kind: n}: targets is a pool to choose n of each kind from."""
     who = "\n".join(f"- {c['name']}" + (f" ({c['role']})" if c.get("role") else "") for c in cast) \
         or "- two people; refer to them only as A and B (speaker \"A\" / \"B\"), with no names"
-    want = "\n".join(f"- {t['label']}" + (f": {t['meaning']}" if t.get("meaning") else "") for t in targets)
-    return (f"Setting: {setting}\nCharacters:\n{who}\n\n"
-            f"Use each of these at least once, naturally (they're what this scene practices):\n{want}\n\n"
+    item = lambda t: f"- {t['label']}" + (f": {t['meaning']}" if t.get("meaning") else "")
+    if need is None:
+        want = ("Use each of these at least once, naturally (they're what this scene practices):\n"
+                + "\n".join(item(t) for t in targets))
+    else:
+        parts = []
+        for kind, label in (("word", "words"), ("grammar", "grammar points")):
+            pool = [t for t in targets if t["kind"] == kind]
+            if pool:
+                parts.append(f"Choose {min(need.get(kind, 0), len(pool))} of these {label}, the ones that fit "
+                             f"together and belong in this setting, and use each naturally:\n"
+                             + "\n".join(item(t) for t in pool))
+        want = "This scene practices some of these items.\n" + "\n\n".join(parts)
+    return (f"Setting: {setting}\nCharacters:\n{who}\n\n{want}\n\n"
             "Return JSON: title (English), lines [{speaker, japanese, reading, english}].")
 
 
@@ -187,7 +225,13 @@ def repair_request(check: Check) -> str:
     if check.violations:
         lines.append("These lines use language the learner doesn't know:")
         lines += [f"- {v}" for v in check.violations]
-    if check.missing:
+    if check.short:
+        lines.append("The scene needs more practice items: "
+                     + "; ".join(f"{n} more {'word' if k == 'word' else 'grammar point'}{'s' if n > 1 else ''}"
+                                 for k, n in check.short.items())
+                     + ", chosen from: " + "、".join(t["label"] for t in check.missing)
+                     + ". Pick ones that fit; keep the conversation believable.")
+    elif check.missing:
         lines.append("These practice items are missing; work each in naturally: "
                      + "、".join(t["label"] for t in check.missing))
     lines.append("Rewrite minimally: change only what's needed, keep everything else. Same JSON.")
@@ -214,26 +258,29 @@ def claude_drafter(client, model: str, system: str, effort: str = "low"):
 
 def generate_scene(draft, profile: Profile, targets: list, cfg: dict, *, setting: str,
                    cast: list = (), concepts: dict | None = None, cached: list = (),
-                   log=None) -> dict | None:
+                   log=None, pool: bool = False) -> dict | None:
     """draft(messages) -> scene: the LLM (mockable). cached: earlier validated
     scenes, newest first, for the fallback. log(entry): records the outcome.
-    Returns the scene with "status" (ok / missed_targets / fallback) and the
-    targets it covers, or None if nothing passes."""
+    pool: targets is a pool; the scene uses scene_target_words words and
+    scene_target_grammar grammar points of it, its choice. Returns the scene
+    with "status" (ok / missed_targets / fallback) and the targets it covers,
+    or None if nothing passes."""
     concepts = concepts or grammar.load_concepts()
     names = {c["name"] for c in cast} | {c.get("reading", "") for c in cast} - {""}
-    request = scene_request(targets, setting, list(cast))
+    need = {"word": cfg["scene_target_words"], "grammar": cfg["scene_target_grammar"]} if pool else None
+    request = scene_request(targets, setting, list(cast), need)
     failures, drafts = [], 0
     for regen in range(cfg["max_regenerations"] + 1):
         messages = [{"role": "user", "content": request}]
         for attempt in range(cfg["max_repair_attempts"] + 1):
             scene = draft(messages)
             drafts += 1
-            check = check_scene(scene, profile, targets, names, concepts)
+            check = check_scene(scene, profile, targets, names, concepts, need)
             last = attempt == cfg["max_repair_attempts"]
             if check.valid and (not check.missing or last):
                 status = "missed_targets" if check.missing else "ok"
                 out = {**scene, "setting": setting, "cast": sorted(names),
-                       "targets": [t["item"] for t in targets if t not in check.missing],
+                       "targets": [t["item"] for t in check.used],
                        "missed": [t["item"] for t in check.missing], "status": status}
                 _log(log, "scene", drafts, regen, failures, status, out)
                 return out

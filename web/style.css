@@ -535,3 +535,5 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .flu-warn { color: var(--amber); font-weight: 600; }
 #flu-body .tok { cursor: default; }
 #flu-body .tok:hover { background: none; }
+.flu-drills td.good { color: var(--green); }
+.flu-drills td.miss { color: var(--accent); }

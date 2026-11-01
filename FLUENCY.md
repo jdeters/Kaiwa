@@ -23,7 +23,9 @@ Fluency material has to be known well, not just seen. A word or grammar point is
 
 AnkiConnect doesn't expose FSRS stability, so the card's **current interval** stands in for S (`word_min_interval_days`). This is a faithful proxy here. Verified on 2026-11-01: the Core 2000 deck's desired retention is 0.9, so Anki schedules each interval at the 90%-recall point, which is exactly S under the FSRS definition. The review log's difficulty values show FSRS is in use. If you change desired retention, intervals stop matching S; scale `word_min_interval_days` accordingly. The time since the last review comes from the review log (`getReviewsOfCards`), or from the card's modification time if that action isn't available.
 
-**Textbook words and grammar.** The chapter that teaches it must have been completed at least 14 days ago (`grammar_min_days_since_chapter: 14`). Completion dates are stored per lesson in `data/learner.yaml` (`textbooks:`); choosing a lesson in Settings → Grammar records today's date. A word known both ways is eligible if either path qualifies. Grammar points turned on by hand count right away; points turned off never count.
+**Textbook grammar.** The chapter that teaches it must have been completed at least 14 days ago (`grammar_min_days_since_chapter: 14`). Completion dates are stored per lesson in `data/learner.yaml` (`textbooks:`); choosing a lesson in Settings → Grammar records today's date. Grammar points turned on by hand count right away; points turned off never count.
+
+**Textbook-only words don't count** (`word_requires_anki_card: true`). A word met in a lesson but with no Anki card has no evidence of being known, and some aren't (ふくろ). They stay in the profile and are listed in the eligibility report (`textbook_only`, 440 of them) for a later feature to add known ones back. With the key off, the 14-day lesson rule admits them as before.
 
 **When it's computed.** At every session start, the app reads Anki again (read-only) and recomputes eligibility. If Anki isn't reachable, the session uses the last import and shows a non-blocking notice. A session never fails because of Anki.
 
@@ -37,14 +39,15 @@ Code: [server/fluency/eligibility.py](server/fluency/eligibility.py), with the e
 
 Prompt instructions alone can't keep a language model inside a vocabulary, so every generated scene is **checked mechanically** before use.
 
-**Targets.** Each scene practices `scene_target_words` (5) words and `scene_target_grammar` (2) grammar points, all eligible. Until the R5 scheduler exists, they're picked at random. Words that make poor targets are skipped: textbook phrases and polite verb forms (スミスです, かいます; the dictionary form かう is its own entry), and entries the deck marks as fragments.
+**Targets.** Each scene practices `scene_target_words` (5) words and `scene_target_grammar` (2) grammar points, all eligible. They come from a pool `target_pool_factor` (3) times that size, drawn from the top of the R5 queue: the scene chooses the ones that fit together in its setting. Five words forced together at random made scenes nobody would have ("あのベルも私のですか"). Words that make poor targets are skipped: textbook phrases and polite verb forms (スミスです, かいます; the dictionary form かう is its own entry), and entries the deck marks as fragments.
 
-**Generation.** Claude gets a cached prompt with the full eligible vocabulary (665 entries, not compressed) and grammar, plus the setting, the characters and the targets. Textbook words appear in their normal spelling (店(みせ), シドニー), so Claude writes them that way and the tokenizer reads them correctly. Register is polite です／ます.
+**Generation.** Claude gets a cached prompt with the full eligible vocabulary (not compressed), each word with its meaning so a homophone isn't used for it (返る for 帰る), and grammar, plus the setting, the characters and the targets. Textbook words appear in their normal spelling (店(みせ), シドニー), so Claude writes them that way and the tokenizer reads them correctly. Register is polite です／ます.
 
 **Validation**, for every line:
 - **Words:** every content word must be an eligible word, an always-allowed word, a number, or a cast name. Words are matched by UniDic `(lemma, reading)`, so conjugations count (食べませんでした → 食べる), as do textbook words in their usual kanji (明日 → あした) and compounds the tokenizer splits (土曜日). A kanji word that only *sounds* like a known word doesn't count (殺る isn't やる). Other names are rejected.
 - **Grammar:** every grammar pattern must be an eligible point. `detect()` matches UniDic tokens by POS, lemma and conjugation, never surface text. Plain forms are grammar points, so a plain form that isn't eligible fails, and that also enforces the polite register. Particles with several meanings are narrowed by token cues: に after a time word is "time", after a movement verb "destination"; で after a vehicle is "transport"; and so on. Without a cue, a particle keeps all its meanings.
-- **Targets:** each must appear, matched by word, or by kana on word boundaries (はちがつ in 八月).
+- **Targets:** the chosen number from the pool must appear, matched by word, or by kana on word boundaries (はちがつ in 八月).
+- **Believable:** the prompt requires a real reason to talk, consistent roles, every line following from the last, and no filler questions; coherence wins over fitting in a target. This one is a prompt rule, not a mechanical check.
 
 Every grammar point in [concepts.yaml](content/grammar/concepts.yaml) has a `pattern` and at least 3 positive and 3 negative (near-miss) examples, and tests check all of them. The 13 points that are word lists rather than token patterns (これ/この, どんな, topic omission …) are enforced through vocabulary.
 
@@ -132,7 +135,7 @@ The **Fluency session** (top of Home) is about 12 minutes of timed work on known
 
 | # | Phase | Default | What happens |
 |---|---|---|---|
-| 1 | Warm-up drill | 2 min (`warmup_s`) | An English cue; you say the Japanese aloud. Latency to voice onset and right/wrong appear after each item. Words: the scene's targets, then the next by R5 priority (`warmup_words`, 30). Grammar targets get one drill each: an English sentence whose answer uses that grammar. |
+| 1 | Warm-up drill | 2 min (`warmup_s`) | An English cue; you say the Japanese aloud. Results (what was heard, right/wrong, latency to voice onset) come in one table when the warm-up ends, not under the next prompt. Words: the scene's targets, then the next by R5 priority (`warmup_words`, 30). Grammar targets get one drill each: an English sentence whose answer uses that grammar. |
 | 2 | Scene listening | ~3 min | The validated scene, played line by line through VOICEVOX at your playback rate. The text is shown, with furigana (`scene_text_shown`; a toggle hides it). The spec hid it by default; changed at your request. |
 | 3 | Comprehension | ~1 min | `comprehension_questions` (3) questions, each hinging on one target item (logged with its `item_id`). Answer with a click or the 1–3 keys; latency to the first keypress. |
 | 4 | Retell ×3 | ~4–5 min | Retell the scene, three times, in `retell_limits_s` (90, 60, 45) seconds. Recording stops at the limit, in the browser and again on the server. After each: speech rate, mean length of run and silent pauses vs. the previous attempt. |
@@ -142,7 +145,7 @@ The **Fluency session** (top of Home) is about 12 minutes of timed work on known
 
 **Furigana** come with every Japanese string (scene, questions, answers, the character's lines), as in the chat; the ふりがな toggle in the header hides them.
 
-**Is it hearing you?** A meter in the header shows the mic level, red while recording. Every recording is checked for length, peak level and seconds of speech (Silero VAD). A recording with no speech says so ("No speech in that recording, peak −52 dB") instead of marking the answer wrong. Drill results name what was recognized: "motorbike — you said 「車」 ✗ 1.41 s · バイク".
+**Is it hearing you?** A meter in the header shows the mic level, red while recording. Every recording is checked for length, peak level and seconds of speech (Silero VAD). A recording with no speech says so ("No speech in that recording, peak −52 dB") instead of marking the answer wrong. Each drill answer's transcript and level check are stored (`fluency_attempts`, task `warmup_drill`), so recognition can be checked afterwards. Whisper gets the drill's words as its prompt: single words with no context are its weak spot, and the list steers it toward ~30 words, not toward the one being drilled.
 
 **Recognition runs behind the drill.** Whisper takes a second or two, so the next prompt appears as soon as you stop speaking, and the previous item's result follows underneath.
 

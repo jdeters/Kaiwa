@@ -35,7 +35,7 @@ SPEC_KEYS = {   # §5 of the spec, plus word_min_retrievability (R1 threshold ba
     "automatized_cv": 0.2, "automatized_damping": 0.25, "retell_limits_s": [90, 60, 45],
     "playback_rate_initial": 0.9, "playback_rate_step": 0.05, "playback_rate_min": 0.8,
     "playback_rate_max": 1.3, "setting_repeat_prob": 0.6, "max_corrections_per_turn": 1,
-    "word_min_retrievability": 0.9,
+    "word_min_retrievability": 0.9, "word_requires_anki_card": True,
 }
 
 
@@ -119,13 +119,26 @@ def test_eligible_snapshot_keeps_only_well_known_material():
     now = NOW
     today = date.fromtimestamp(now)
     dates = {"jfbp-r4-kana": {6: today - timedelta(days=30), 11: today - timedelta(days=4)}}
-    snap, report = E.eligible_snapshot(_snapshot(), CFG, dates,
+    lessons_only = {**CFG, "word_requires_anki_card": False}        # textbook words by lesson date
+    snap, report = E.eligible_snapshot(_snapshot(), lessons_only, dates,
                                        lambda lessons: grammar.known_concepts(lessons), now)
     assert [w["lemma"] for w in snap["words"]] == ["映画", "reading:あした"]
     assert snap["phrases"] == []                                   # lesson 11: only 4 days ago
     assert "verb.masu" in snap["grammar"] and "adj.past" not in snap["grammar"]   # lesson 6 yes, 11 no
     assert set(snap["kana_spellings"]) == {"あした"}
     assert report["lessons"] == {"jfbp-r4-kana": [6]}
+
+
+def test_textbook_only_words_need_anki_evidence_but_are_kept_in_the_list():
+    now = NOW
+    today = date.fromtimestamp(now)
+    dates = {"jfbp-r4-kana": {6: today - timedelta(days=30), 11: today - timedelta(days=30)}}
+    snap, report = E.eligible_snapshot(_snapshot(), CFG, dates,
+                                       lambda lessons: grammar.known_concepts(lessons), now)
+    assert [w["lemma"] for w in snap["words"]] == ["映画"]             # the default: Anki evidence only
+    assert snap["phrases"] == [] and snap["kana_spellings"] == {}
+    assert "adj.past" in snap["grammar"]                               # grammar still goes by lesson
+    assert report["textbook_only"] == ["あした", "たのしい"]
 
 
 # ---------------------------------------------------------------- R1 integration
@@ -939,6 +952,7 @@ def test_a_whole_session_runs_and_moves_the_ladder(flu):
 
     i = next(k for k, d in enumerate(plan["drills"]) if d["item"] == "映画")
     r = SV.drill(sid, i, 100.0, _wav(2))
+    assert db.attempts(sid, "warmup_drill")[-1]["transcript"] == "映画"      # what was heard, kept
     assert r["correct"] and r["latency_ms"] == 600 and r["answer"] == "映画" and r["answer_tokens"]
     v = SV.act(sid, "complete")                                       # → listening
     assert SV.present(sid)["exposures"] > 0 and SV.present(sid)["exposures"] == 0   # once
@@ -1054,3 +1068,24 @@ def test_affixes_are_not_practice_targets():
     assert not S._practicable({"lemma": "屋", "reading": "や", "meaning": "suffix for shop or restaurant"})
     assert not S._practicable({"lemma": "御", "reading": "お", "meaning": "prefix: honorific"})
     assert S._practicable({"lemma": "店", "reading": "みせ", "meaning": "shop, store"})
+
+
+POOL = [{"kind": "word", "item": "映画", "label": "映画"}, {"kind": "word", "item": "友達", "label": "友達"},
+        {"kind": "word", "item": "犬", "label": "犬"}]
+
+
+def test_a_scene_picks_from_a_pool_the_targets_that_fit():
+    need = {"word": 2, "grammar": 2}
+    ok = S.check_scene(GOOD, _task_profile(), POOL, set(), CONCEPTS, need)       # uses 友達 and 映画
+    assert not ok.missing and [t["item"] for t in ok.used] == ["映画", "友達"]
+    short = S.check_scene(NO_TARGET, _task_profile(), POOL, set(), CONCEPTS, need)   # neither 友達 nor 映画
+    assert short.short == {"word": 2} and [t["item"] for t in short.missing] == ["映画", "友達", "犬"]
+    assert "2 more words" in S.repair_request(short) and "犬" in S.repair_request(short)
+
+
+def test_pool_generation_reports_the_targets_used():
+    draft, calls = _drafter(NO_TARGET, GOOD)
+    out = S.generate_scene(draft, _task_profile(), POOL, {**CFG, "scene_target_words": 2}, setting="a café",
+                           concepts=CONCEPTS, pool=True)
+    assert out["status"] == "ok" and out["targets"] == ["映画", "友達"] and len(calls) == 2
+    assert "Choose 2 of these words" in calls[0][0]["content"]

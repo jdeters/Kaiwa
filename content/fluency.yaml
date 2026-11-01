@@ -14,7 +14,12 @@ word_min_stability_days: 21     # ≥ 3 weeks at ≥ 90% recall: consolidated (A
 word_min_interval_days: 21      # the interval fallback for the above
 word_min_retrievability: 0.9    # predicted recall right now (an overdue card can fall below it)
 word_max_lapses: 4              # repeated forgetting = unstable; leech-tagged cards are excluded
-grammar_min_days_since_chapter: 14   # also applied to textbook chapter vocabulary
+grammar_min_days_since_chapter: 14
+# Words need Anki evidence (a card passing the thresholds above). Textbook-only
+# words (no card) have none: having met a word in a lesson doesn't show it's
+# known, and some aren't (ふくろ). They stay in the profile, listed in the
+# eligibility report, for adding back later. Off: the 14-day lesson rule admits them.
+word_requires_anki_card: true
 
 # --- R2 scene generation -----------------------------------------------------
 scene_target_words: 5

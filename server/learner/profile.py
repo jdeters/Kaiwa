@@ -512,15 +512,18 @@ class Profile:
                 and words.get(i, {}).get("reading", "x") not in self._untracked_readings
                 and not _numeral(i)]
 
-    def vocab_for_prompt(self) -> list[str]:
+    def vocab_for_prompt(self, meanings: bool = False) -> list[str]:
         """Known words for the generation prompt: "lemma(reading)", or bare kana
-        for words only known by reading (kana-only textbook entries)."""
+        for words only known by reading (kana-only textbook entries).
+        meanings: append each word's meaning, "返る(かえる) to return (something)",
+        so homophones aren't used for one another (返る for 帰る)."""
         out, covered = [], set()
+        gloss = (lambda w: f" {w['meaning']}" if w.get("meaning") else "") if meanings else (lambda w: "")
         for w in self.lemmas.values():
             if w.get("part"):   # 土曜 of 土曜日: the compound is listed
                 continue
-            out.append(w["lemma"] if w["lemma"] == w["reading"] or not w["reading"]
-                       else f"{w['lemma']}({w['reading']})")
+            out.append((w["lemma"] if w["lemma"] == w["reading"] or not w["reading"]
+                        else f"{w['lemma']}({w['reading']})") + gloss(w))
             covered.add(w["reading"])
         for w in self.snapshot["words"]:
             if w["lemma"].startswith("reading:") and w["reading"] not in covered:
@@ -529,10 +532,10 @@ class Profile:
                 forms = self.kana_spellings.get(w["reading"])
                 text = w.get("text", "")
                 if forms:
-                    out.append(f"{forms[0][0]}({w['reading']})")
+                    out.append(f"{forms[0][0]}({w['reading']})" + gloss(w))
                 elif text and any("ァ" <= c <= "ヺ" for c in text):
-                    out.append(text)
+                    out.append(text + gloss(w))
                 else:
-                    out.append(w["reading"])
+                    out.append(w["reading"] + gloss(w))
                 covered.add(w["reading"])
         return out
