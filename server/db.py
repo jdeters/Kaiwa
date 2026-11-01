@@ -50,6 +50,26 @@ CREATE TABLE IF NOT EXISTS observations (  -- what the learner produced (learner
     ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS observations_item ON observations(kind, item);
+CREATE TABLE IF NOT EXISTS scenes (      -- validated fluency scenes (fluency/scene.py)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at REAL NOT NULL,
+    title TEXT,
+    setting TEXT,
+    cast_names TEXT,           -- JSON list
+    targets TEXT,              -- JSON list of target item ids
+    lines TEXT NOT NULL        -- JSON [{speaker, japanese, reading, english}]
+);
+CREATE TABLE IF NOT EXISTS generation_log (  -- every generation attempt's outcome (R2)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    kind TEXT NOT NULL,        -- scene | reply
+    drafts INTEGER NOT NULL,   -- drafts written, all regenerations included
+    regenerations INTEGER NOT NULL,
+    first_pass INTEGER NOT NULL,   -- 1 if the first draft validated
+    status TEXT NOT NULL,      -- ok | missed_targets | fallback | failed
+    failures TEXT,             -- JSON: the reasons drafts were rejected
+    scene_id INTEGER
+);
 CREATE TABLE IF NOT EXISTS mistakes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER,
@@ -245,6 +265,56 @@ def observation_stats() -> list:
 
 
 # ----------------------------------------------------------------- mistakes
+
+# ------------------------------------------------------------------ scenes (fluency)
+
+def add_scene(scene: dict) -> int:
+    with _conn() as c:
+        cur = c.execute(
+            "INSERT INTO scenes (created_at, title, setting, cast_names, targets, lines) VALUES (?,?,?,?,?,?)",
+            (time.time(), scene.get("title"), scene.get("setting"), json.dumps(scene.get("cast", []), ensure_ascii=False),
+             json.dumps(scene.get("targets", []), ensure_ascii=False), json.dumps(scene["lines"], ensure_ascii=False)))
+        return cur.lastrowid
+
+
+def _scene(r) -> dict:
+    return {"id": r["id"], "title": r["title"], "setting": r["setting"], "cast": json.loads(r["cast_names"] or "[]"),
+            "targets": json.loads(r["targets"] or "[]"), "lines": json.loads(r["lines"])}
+
+
+def get_scene(scene_id: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM scenes WHERE id=?", (scene_id,)).fetchone()
+    return _scene(r) if r else None
+
+
+def cached_scenes(limit: int = 20) -> list:
+    """The most recent validated scenes, newest first: the fallback when generation fails."""
+    with _conn() as c:
+        return [_scene(r) for r in c.execute("SELECT * FROM scenes ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def log_generation(entry: dict):
+    with _conn() as c:
+        c.execute("INSERT INTO generation_log (ts, kind, drafts, regenerations, first_pass, status, failures, scene_id)"
+                  " VALUES (?,?,?,?,?,?,?,?)",
+                  (time.time(), entry["kind"], entry["drafts"], entry["regenerations"], int(entry["first_pass"]),
+                   entry["status"], json.dumps(entry.get("failures", []), ensure_ascii=False), entry.get("scene_id")))
+
+
+def generation_stats(kind: str = "scene") -> dict:
+    """Generation health: first-pass validation rate, mean drafts, how often it fell back or failed."""
+    with _conn() as c:
+        rows = c.execute("SELECT drafts, first_pass, status FROM generation_log WHERE kind=?", (kind,)).fetchall()
+    n = len(rows)
+    rate = lambda pred: round(sum(1 for r in rows if pred(r)) / n, 3) if n else None
+    return {"kind": kind, "generations": n,
+            "first_pass_rate": rate(lambda r: r["first_pass"]),
+            "mean_drafts": round(sum(r["drafts"] for r in rows) / n, 2) if n else None,
+            "missed_targets_rate": rate(lambda r: r["status"] == "missed_targets"),
+            "fallback_rate": rate(lambda r: r["status"] == "fallback"),
+            "failure_rate": rate(lambda r: r["status"] == "failed")}
+
 
 def add_mistake(sid: int, err: dict):
     with _conn() as c:

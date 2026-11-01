@@ -249,8 +249,10 @@ def test_particles_resolved_by_labeled_use(profile):
              particles=[{"particle": "と", "use": "to.with"}, {"particle": "で", "use": "de.location"}])
     assert o[("grammar", "particle.to.with")] == "independent"
     assert o[("grammar", "particle.de.location")] == "independent"
-    o = _obs(profile, "友達と家で映画を見ました。")        # unlabeled: still not guessed
-    assert ("grammar", "particle.de.location") not in o
+    o = _obs(profile, "友達と家で映画を見ました。")        # unlabeled: token cues resolve these
+    assert o[("grammar", "particle.de.location")] == "independent"
+    o = _obs(profile, "田中さんと鈴木さんは学生です。")    # と between two people: and? with? not guessed
+    assert ("grammar", "particle.to.and") not in o and ("grammar", "particle.to.with") not in o
 
 
 def test_possibly_misheard_words_are_left_out(profile):
@@ -337,7 +339,7 @@ def test_kana_words_in_their_kanji_spelling(monkeypatch):
     kanji = {"日曜": "Core 2000", "本": "Core 2000", "何": "Core 2000", "日": "Core 2000"}
     spellings = P.kana_spellings(words, {}, kanji)
     assert spellings["ぜんぶ"] == [["全部", True]]       # matched by meaning, not 前部
-    assert "みる" not in spellings                       # known as 見る: no 診る
+    assert spellings["みる"] == [["見る", True]]         # its Core card's spelling, never 診る
     snap = {"textbook": "jfbp-r4-kana", "lesson": 10, "grammar": [], "phrases": [],
             "words": words, "kanji_words": kanji, "kana_spellings": spellings}
     p = Profile(snap)

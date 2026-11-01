@@ -1,0 +1,252 @@
+"""R2: scene generation with hard validation.
+
+A scene is a short dialogue built from eligible material only (R1). Claude
+drafts it; every line is checked mechanically (validator.validate: each content
+word is an eligible word or a cast name, each grammar pattern an eligible grammar
+point, plain forms count as grammar, so register is checked too), and the target
+items must appear. A failing draft goes back with its specific problems for a
+minimal rewrite (`max_repair_attempts`); after that the scene is regenerated
+from scratch (`max_regenerations`); if every attempt fails, a previously
+validated scene that still passes is reused. Every generation is logged.
+"""
+import json
+import random
+from dataclasses import dataclass, field
+
+from ..jp import kata_to_hira
+from ..learner import generate, grammar, morph, validator
+from ..learner.profile import Profile
+
+SCENE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "lines": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"speaker": {"type": "string"}, "japanese": {"type": "string"},
+                           "reading": {"type": "string"}, "english": {"type": "string"}},
+            "required": ["speaker", "japanese", "reading", "english"],
+            "additionalProperties": False}},
+    },
+    "required": ["title", "lines"],
+    "additionalProperties": False,
+}
+
+
+# ------------------------------------------------------------------ targets
+
+def select_targets(profile: Profile, cfg: dict, rng: random.Random | None = None, rank=None) -> list:
+    """`scene_target_words` words and `scene_target_grammar` grammar points.
+    rank(candidates) orders (kind, item) pairs, most needed first: the R5
+    priority queue. Without it, items are shuffled."""
+    rng = rng or random.Random()
+    concepts = grammar.load_concepts()
+    records = {w["lemma"]: w for w in profile.snapshot["words"]}
+    words = [("word", w) for w in profile.word_list() if _practicable(records.get(w, {}))]
+    gram = [("grammar", g) for g in sorted(profile.grammar)
+            if concepts.get(g, {}).get("enforced_by") != "vocabulary" and g != "copula.desu"]
+    order = rank or (lambda items: rng.sample(items, len(items)))
+    picked = order(words)[:cfg["scene_target_words"]] + order(gram)[:cfg["scene_target_grammar"]]
+    meanings = {w["lemma"]: w.get("meaning", "") for w in profile.snapshot["words"]}
+    out = []
+    for kind, item in picked:
+        if kind == "word":
+            out.append({"kind": kind, "item": item, "label": item.removeprefix("reading:"),
+                        "meaning": meanings.get(item, "")})
+        else:
+            c = concepts[item]
+            out.append({"kind": kind, "item": item, "label": c["name"], "meaning": c["gloss"],
+                        "example": c.get("example", "")})
+    return out
+
+
+_PHRASE_ENDINGS = ("です", "ます", "ません", "ました", "ませんでした", "でした")
+
+
+def _practicable(rec: dict) -> bool:
+    """A word that can be a target: not a phrase or a polite verb form from the
+    textbook (すみすです, かいます — the dictionary form かう is its own entry),
+    and not a fragment the deck marks as such ("the year...", "[I am] Smith.")."""
+    meaning = rec.get("meaning", "")
+    if rec.get("lemma", "").startswith("reading:"):
+        if rec["reading"].endswith(_PHRASE_ENDINGS):
+            return False
+        if "..." in meaning or "…" in meaning or meaning.startswith("["):
+            return False
+    return True
+
+
+def _kana_present(kana: str, toks: list) -> bool:
+    """`kana` appears in the tokens' readings, starting and ending on token
+    boundaries (はちがつ in 八月 or はちがつ, but not いま inside います)."""
+    text, starts, ends, pos = "", set(), set(), 0
+    for t in toks:
+        k = kata_to_hira(t.kana)
+        if k:
+            starts.add(pos)
+            pos += len(k)
+            ends.add(pos)
+            text += k
+    at = text.find(kana)
+    while at >= 0:
+        if at in starts and at + len(kana) in ends:
+            return True
+        at = text.find(kana, at + 1)
+    return False
+
+
+# ------------------------------------------------------------------ checking
+
+@dataclass
+class Check:
+    violations: list = field(default_factory=list)   # "line N 「…」: problem"
+    missing: list = field(default_factory=list)      # target items not used
+
+    @property
+    def valid(self) -> bool:
+        return not self.violations
+
+
+def check_scene(scene: dict, profile: Profile, targets: list, names: set, concepts: dict) -> Check:
+    out = Check()
+    words, grammar_used, line_toks = set(), set(), []
+    for n, line in enumerate(scene.get("lines") or [], 1):
+        text = line.get("japanese", "")
+        r = validator.validate(text, profile, concepts, names=names)
+        out.violations += [f"line {n} 「{text}」: {v}" for v in r.violations]
+        toks = morph.tokenize(text)
+        line_toks.append(toks)
+        words |= {w for *_, w in profile.word_spans(toks)}
+        for h in grammar.detect(toks):
+            grammar_used.update(h.options)
+    if not scene.get("lines"):
+        out.violations.append("the scene has no lines")
+
+    def present(t):
+        if t["kind"] == "grammar":
+            return t["item"] in grammar_used
+        if t["item"] in words:
+            return True
+        kana = t["item"].removeprefix("reading:") if t["item"].startswith("reading:") else None
+        return bool(kana) and any(_kana_present(kana, toks) for toks in line_toks)
+    out.missing = [t for t in targets if not present(t)]
+    return out
+
+
+# ------------------------------------------------------------------ prompts
+
+def scene_system_prompt(profile: Profile, concepts: dict) -> str:
+    """Learner-specific and scene-independent, so it caches across scenes."""
+    lines = [
+        "You write short Japanese listening scenes for a learner's fluency practice. The learner "
+        "must understand every word instantly, so the scene may use ONLY the vocabulary and "
+        "grammar listed below. Every line is checked automatically; anything else is rejected.",
+        "",
+        "Rules:",
+        "- A natural, everyday dialogue of 6–10 short lines, one or two sentences each.",
+        "- Polite です／ます style.",
+        "- Standard Japanese spelling with kanji where normal; no romaji, no furigana.",
+        "- Write numbers with Arabic digits: 3時, 2,000円.",
+        "- Use only words from the vocabulary list, the always-allowed words and numbers. The only "
+        "names allowed are the characters given; no other people's or places' names.",
+        "- Conjugate only with the grammar listed. Say something simpler rather than reach beyond it.",
+        "- \"reading\": the same Japanese entirely in hiragana (katakana words stay katakana, digits "
+        "stay digits). \"english\": a natural translation.",
+        "",
+        "GRAMMAR (nothing else — no て-form, plain forms, ～たい … unless listed):",
+    ]
+    for cid in sorted(profile.grammar):
+        c = concepts.get(cid)
+        if c:
+            lines.append(f"- {c['name']}: {c['gloss']} e.g. {c['example']}")
+    lines += ["", "ALWAYS-ALLOWED WORDS: " + "、".join(generate._load_closed()), "",
+              "VOCABULARY (dictionary forms; readings in parentheses; kana-only entries may be "
+              "written in kanji if that's the normal spelling):",
+              "、".join(profile.vocab_for_prompt())]
+    return "\n".join(lines)
+
+
+def scene_request(targets: list, setting: str, cast: list) -> str:
+    who = "\n".join(f"- {c['name']}" + (f" ({c['role']})" if c.get("role") else "") for c in cast) \
+        or "- two people; refer to them only as A and B (speaker \"A\" / \"B\"), with no names"
+    want = "\n".join(f"- {t['label']}" + (f": {t['meaning']}" if t.get("meaning") else "") for t in targets)
+    return (f"Setting: {setting}\nCharacters:\n{who}\n\n"
+            f"Use each of these at least once, naturally (they're what this scene practices):\n{want}\n\n"
+            "Return JSON: title (English), lines [{speaker, japanese, reading, english}].")
+
+
+def repair_request(check: Check) -> str:
+    lines = ["That scene was rejected."]
+    if check.violations:
+        lines.append("These lines use language the learner doesn't know:")
+        lines += [f"- {v}" for v in check.violations]
+    if check.missing:
+        lines.append("These practice items are missing; work each in naturally: "
+                     + "、".join(t["label"] for t in check.missing))
+    lines.append("Rewrite minimally: change only what's needed, keep everything else. Same JSON.")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ generation
+
+def claude_drafter(client, model: str, system: str, effort: str = "low"):
+    """draft(messages) -> scene dict, using Claude with the cached system prompt."""
+    def draft(messages: list) -> dict:
+        resp = generate.create_message(
+            client, model, max_tokens=4000,
+            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            messages=messages,
+            output_config={"effort": effort, "format": {"type": "json_schema", "schema": SCENE_SCHEMA}})
+        text = next((b.text for b in resp.content if b.type == "text"), "{}")
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return {"title": "", "lines": []}
+    return draft
+
+
+def generate_scene(draft, profile: Profile, targets: list, cfg: dict, *, setting: str,
+                   cast: list = (), concepts: dict | None = None, cached: list = (),
+                   log=None) -> dict | None:
+    """draft(messages) -> scene: the LLM (mockable). cached: earlier validated
+    scenes, newest first, for the fallback. log(entry): records the outcome.
+    Returns the scene with "status" (ok / missed_targets / fallback) and the
+    targets it covers, or None if nothing passes."""
+    concepts = concepts or grammar.load_concepts()
+    names = {c["name"] for c in cast} | {c.get("reading", "") for c in cast} - {""}
+    request = scene_request(targets, setting, list(cast))
+    failures, drafts = [], 0
+    for regen in range(cfg["max_regenerations"] + 1):
+        messages = [{"role": "user", "content": request}]
+        for attempt in range(cfg["max_repair_attempts"] + 1):
+            scene = draft(messages)
+            drafts += 1
+            check = check_scene(scene, profile, targets, names, concepts)
+            last = attempt == cfg["max_repair_attempts"]
+            if check.valid and (not check.missing or last):
+                status = "missed_targets" if check.missing else "ok"
+                out = {**scene, "setting": setting, "cast": sorted(names),
+                       "targets": [t["item"] for t in targets if t not in check.missing],
+                       "missed": [t["item"] for t in check.missing], "status": status}
+                _log(log, "scene", drafts, regen, failures, status, out)
+                return out
+            failures.append({"regen": regen, "draft": attempt, "violations": check.violations,
+                             "missing": [t["item"] for t in check.missing]})
+            messages += [{"role": "assistant", "content": json.dumps(scene, ensure_ascii=False)},
+                         {"role": "user", "content": repair_request(check)}]
+    # every attempt failed: an earlier scene that still passes today's material
+    for old in cached:
+        if check_scene(old, profile, [], set(old.get("cast", [])), concepts).valid:
+            out = {**old, "status": "fallback", "missed": [t["item"] for t in targets]}
+            _log(log, "scene", drafts, cfg["max_regenerations"], failures, "fallback", out)
+            return out
+    _log(log, "scene", drafts, cfg["max_regenerations"], failures, "failed", None)
+    return None
+
+
+def _log(log, kind, drafts, regen, failures, status, scene):
+    if log:
+        first_pass = not failures or not (failures[0]["regen"] == 0 and failures[0]["draft"] == 0
+                                          and failures[0]["violations"])
+        log({"kind": kind, "drafts": drafts, "regenerations": regen, "first_pass": first_pass,
+             "status": status, "failures": failures, "scene": scene})

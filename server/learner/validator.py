@@ -61,7 +61,11 @@ def _phrase_exempt(toks: list, profile: Profile) -> set:
     return exempt
 
 
-def validate(text: str, profile: Profile, concepts: dict | None = None) -> Result:
+def validate(text: str, profile: Profile, concepts: dict | None = None,
+             names: set | None = None) -> Result:
+    """names: the only personal or place names allowed (fluency scenes: the
+    recurring cast and the learner). None lets every proper noun through, as
+    conversation replies always have."""
     concepts = concepts or grammar.load_concepts()
     toks = morph.tokenize(text)
     exempt = _phrase_exempt(toks, profile)
@@ -87,8 +91,14 @@ def validate(text: str, profile: Profile, concepts: dict | None = None) -> Resul
     for i, t in enumerate(toks):
         if i in exempt or i in function or t.pos1 in _SKIP_POS or not t.content:
             continue
-        if t.pos2 == "固有名詞":
+        if names is not None and t.surface in names:    # the cast (tokenized however UniDic likes)
             res.proper_nouns.append(t.surface)
+            continue
+        if t.pos2 == "固有名詞":
+            if names is None or profile.known(t):        # 日本 is a word the learner knows
+                res.proper_nouns.append(t.surface)
+            else:
+                res.violations.append(Violation("vocab", t.surface, "is a name that isn't in the cast"))
             continue
         # single-kanji suffix of a place name (富士+山, 浅草+寺): unidic-lite
         # splits these and often misreads them (やま for さん)

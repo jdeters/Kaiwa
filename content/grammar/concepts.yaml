@@ -6,7 +6,12 @@
 # validator exists; concepts without one are enforced by prompt only.
 #
 # Example sentences are original, not copied from any textbook, and use normal
-# kanji-kana spelling (that's what the validator analyzes).
+# kanji-kana spelling (that's what the validator analyzes). `pattern` describes
+# what detect() (server/learner/grammar.py) matches over UniDic tokens — POS,
+# lemma and conjugation, never surface regex. positive_examples must be detected
+# as the point, negative_examples (near-misses) must not; tests/test_fluency.py
+# checks every one. Which textbook chapter teaches a point lives in the textbook
+# mappings (content/textbooks/), not here.
 #
 # enforced_by: vocabulary — the concept is a set of words (demonstratives,
 # time words, どんな …) and is checked by the vocabulary list, not by detect().
@@ -31,12 +36,18 @@ concepts:
     name: "N1 は N2 です"
     gloss: Polite copula — "N1 is N2".
     example: 私は学生です。
+    pattern: "は topic + です (also sentence-final ね/よ)"
+    positive_examples: ["私は学生です。", "田中さんは先生です。", "これは本です。"]
+    negative_examples: ["毎日コーヒーを飲みます。", "昨日、映画を見ました。", "水をください。"]
 
   - id: copula.desu.question
     category: nouns
     name: "～ですか"
     gloss: Yes/no question with か.
     example: 田中さんですか。
+    pattern: "sentence-final か"
+    positive_examples: ["学生ですか。", "これは何ですか。", "コーヒーを飲みますか。"]
+    negative_examples: ["学生です。", "コーヒーを飲みます。", "これは本です。"]
     requires: [copula.desu]
 
   - id: copula.desu.negative
@@ -44,6 +55,9 @@ concepts:
     name: "N じゃありません"
     gloss: Polite negative copula.
     example: これはペンじゃありません。
+    pattern: "noun + じゃ／では + あり + ませ + ん"
+    positive_examples: ["私は学生じゃありません。", "これはペンじゃありません。", "あの人は先生ではありません。"]
+    negative_examples: ["私は学生です。", "この部屋は静かじゃありません。", "コーヒーを飲みません。"]
     requires: [copula.desu]
 
   - id: copula.alternative_question
@@ -51,6 +65,9 @@ concepts:
     name: "N1 ですか、N2 ですか"
     gloss: Either/or question.
     example: コーヒーですか、紅茶ですか。
+    pattern: "vocabulary: two ～ですか questions in a row"
+    positive_examples: ["コーヒーですか、紅茶ですか。", "電車ですか、バスですか。", "今日ですか、明日ですか。"]
+    negative_examples: ["コーヒーですか。", "コーヒーと紅茶です。", "電車で行きます。"]
     enforced_by: vocabulary
     requires: [copula.desu.question]
 
@@ -59,6 +76,9 @@ concepts:
     name: Topic omission
     gloss: Dropping an obvious topic (わたしは).
     example: スミスです。
+    pattern: "vocabulary: no topic where context gives it"
+    positive_examples: ["スミスです。", "学生です。", "毎日、会社に行きます。"]
+    negative_examples: ["私はスミスです。", "私は学生です。", "私は毎日会社に行きます。"]
     enforced_by: vocabulary
 
   # ---------------------------------------------------------------- の / demonstratives
@@ -67,24 +87,36 @@ concepts:
     name: "Company の person"
     gloss: の linking an organization and a person.
     example: ABC銀行の鈴木です。
+    pattern: "organization + の + person"
+    positive_examples: ["ABC銀行の鈴木です。", "会社の人です。", "大学の先生です。"]
+    negative_examples: ["私の傘です。", "日本の車です。", "会社の電話です。"]
 
   - id: no.possession
     category: pointing
     name: "Person の N"
     gloss: Possessive の.
     example: これは私の傘です。
+    pattern: "person or pronoun + の + noun"
+    positive_examples: ["これは私の傘です。", "友達の家に行きます。", "田中さんのかばんです。"]
+    negative_examples: ["日本の車です。", "ABC銀行の鈴木です。", "会社の電話です。"]
 
   - id: no.modifier
     category: pointing
     name: "N1 の N2"
     gloss: Noun modifying a noun (place/time/category), e.g. にほんの くるま.
     example: 日本の車です。
+    pattern: "other noun + の + noun"
+    positive_examples: ["日本の車です。", "駅の前で会います。", "コーヒーの店です。"]
+    negative_examples: ["私の本です。", "大学の先生です。", "友達の傘です。"]
 
   - id: demonstrative.kore
     category: pointing
     name: "これ／それ／あれ"
     gloss: Standalone demonstrative pronouns.
     example: それは何ですか。
+    pattern: "vocabulary: これ／それ／あれ"
+    positive_examples: ["これは何ですか。", "それは私の本です。", "あれは駅です。"]
+    negative_examples: ["この本は高いです。", "その傘は私のです。", "あの人は先生です。"]
     enforced_by: vocabulary
 
   - id: demonstrative.kono
@@ -92,6 +124,9 @@ concepts:
     name: "この／その／あの N"
     gloss: Demonstrative adjectives before a noun.
     example: このかばんはいくらですか。
+    pattern: "vocabulary: この／その／あの + noun"
+    positive_examples: ["このかばんはいくらですか。", "その本をください。", "あの人はだれですか。"]
+    negative_examples: ["これはいくらですか。", "それをください。", "あれはだれですか。"]
     enforced_by: vocabulary
     requires: [demonstrative.kore]
 
@@ -101,6 +136,9 @@ concepts:
     name: "(いま) time です"
     gloss: Telling the time.
     example: 今、三時です。
+    pattern: "vocabulary: 今 + clock time"
+    positive_examples: ["今、三時です。", "今、何時ですか。", "今、九時半です。"]
+    negative_examples: ["三時に起きます。", "今日は月曜日です。", "九時から五時までです。"]
     enforced_by: vocabulary
 
   - id: kara.made.time
@@ -108,12 +146,18 @@ concepts:
     name: "N は T1 から T2 まで です"
     gloss: From/until with times.
     example: 銀行は九時から三時までです。
+    pattern: "time + から; まで"
+    positive_examples: ["銀行は九時から三時までです。", "仕事は月曜日から金曜日までです。", "昼休みは十二時から一時までです。"]
+    negative_examples: ["カナダから来ました。", "九時に起きます。", "毎日働きます。"]
 
   - id: counter.quantity_request
     category: time
     name: "N を number ください"
     gloss: Ordering a quantity with a counter (～つ, ～ほん, ～まい).
     example: りんごを二つください。
+    pattern: "vocabulary: noun を + number/counter + ください"
+    positive_examples: ["りんごを二つください。", "切符を三枚ください。", "コーヒーを一つお願いします。"]
+    negative_examples: ["りんごをください。", "コーヒーをお願いします。", "りんごは赤いです。"]
     enforced_by: vocabulary
 
   # ---------------------------------------------------------------- particles
@@ -122,24 +166,36 @@ concepts:
     name: "N も"
     gloss: "Also / too."
     example: これも千円です。
+    pattern: "係助詞 も"
+    positive_examples: ["これも千円です。", "私も行きます。", "田中さんも学生です。"]
+    negative_examples: ["これは千円です。", "私は行きます。", "コーヒーを飲みます。"]
 
   - id: particle.to.and
     category: particles
     name: "N1 と N2"
     gloss: Listing nouns ("and").
     example: パンと卵をください。
+    pattern: "noun + と + noun (not after a person)"
+    positive_examples: ["パンと卵をください。", "コーヒーとケーキを買いました。", "月曜日と火曜日は休みです。"]
+    negative_examples: ["友達と行きます。", "田中さんと話しました。", "パンをください。"]
 
   - id: particle.to.with
     category: particles
     name: "Person と"
     gloss: Doing something with someone.
     example: 友達と行きます。
+    pattern: "person + と"
+    positive_examples: ["友達と行きます。", "田中さんと映画を見ました。", "母と話しました。"]
+    negative_examples: ["パンと卵をください。", "一人で行きます。", "友達に会います。"]
 
   - id: particle.wo.object
     category: particles
     name: "N を verb"
     gloss: Direct object.
     example: 寿司を食べます。
+    pattern: "格助詞 を"
+    positive_examples: ["寿司を食べます。", "本を読みました。", "コーヒーを飲みません。"]
+    negative_examples: ["寿司が好きです。", "本があります。", "コーヒーです。"]
     requires: [verb.masu]
 
   - id: particle.ni.destination
@@ -147,6 +203,9 @@ concepts:
     name: "Place に いきます"
     gloss: Destination of movement verbs (いく／くる／かえる).
     example: 明日、京都に行きます。
+    pattern: "に + movement verb (行く, 来る, 帰る …)"
+    positive_examples: ["明日、京都に行きます。", "うちに帰ります。", "日本に来ました。"]
+    negative_examples: ["七時に起きます。", "友達に会います。", "京都で働きます。"]
     requires: [verb.masu]
 
   - id: particle.ni.time
@@ -154,6 +213,9 @@ concepts:
     name: "Specific time に"
     gloss: に with clock times, dates, days of the week.
     example: 七時に起きます。
+    pattern: "time expression + に"
+    positive_examples: ["七時に起きます。", "日曜日に映画を見ます。", "三月に日本に行きます。"]
+    negative_examples: ["京都に行きます。", "友達に電話します。", "今日、映画を見ます。"]
     requires: [verb.masu]
 
   - id: particle.ni.target
@@ -161,6 +223,9 @@ concepts:
     name: "Person/place に verb"
     gloss: Indirect object / target (あう, でんわする, おしえる).
     example: 友達に電話します。
+    pattern: "に + verb done to someone (会う, 電話する, 書く …)"
+    positive_examples: ["友達に電話します。", "母に手紙を書きます。", "先生に会いました。"]
+    negative_examples: ["京都に行きます。", "七時に起きます。", "友達と話します。"]
     requires: [verb.masu]
 
   - id: particle.de.location
@@ -168,6 +233,9 @@ concepts:
     name: "Place で verb"
     gloss: Location where an action happens.
     example: 公園でテニスをします。
+    pattern: "で (not after a vehicle)"
+    positive_examples: ["公園でテニスをします。", "うちで晩ご飯を食べます。", "デパートで靴を買いました。"]
+    negative_examples: ["電車で行きます。", "公園に行きます。", "バスで来ました。"]
     requires: [verb.masu]
 
   - id: particle.de.means
@@ -175,6 +243,9 @@ concepts:
     name: "Transportation で"
     gloss: Means of transport.
     example: 電車で行きます。
+    pattern: "vehicle + で"
+    positive_examples: ["電車で行きます。", "バスで会社に来ます。", "タクシーで帰りました。"]
+    negative_examples: ["公園でテニスをします。", "歩いて行きます。", "電車に乗ります。"]
     requires: [verb.masu]
 
   - id: particle.kara.origin
@@ -182,6 +253,9 @@ concepts:
     name: "Place から きました"
     gloss: Point of origin.
     example: カナダから来ました。
+    pattern: "から (not after a time)"
+    positive_examples: ["カナダから来ました。", "駅から歩きます。", "東京から大阪まで行きます。"]
+    negative_examples: ["九時から働きます。", "カナダに行きます。", "東京で働きます。"]
     requires: [verb.masu]
 
   # ---------------------------------------------------------------- requests
@@ -190,12 +264,18 @@ concepts:
     name: "N を ください"
     gloss: Asking for an item.
     example: 水をください。
+    pattern: "ください (下さる, imperative)"
+    positive_examples: ["水をください。", "これをください。", "りんごを三つください。"]
+    negative_examples: ["水をお願いします。", "水を飲みます。", "水です。"]
 
   - id: request.onegaishimasu
     category: requests
     name: "N を おねがいします"
     gloss: Polite ordering / requesting.
     example: コーヒーをお願いします。
+    pattern: "お + 願い + します"
+    positive_examples: ["コーヒーをお願いします。", "これをお願いします。", "駅までお願いします。"]
+    negative_examples: ["コーヒーをください。", "コーヒーを飲みます。", "お茶を買います。"]
 
   # ---------------------------------------------------------------- verbs (polite)
   - id: verb.masu
@@ -203,12 +283,18 @@ concepts:
     name: "～ます"
     gloss: Polite non-past affirmative (present / future / habitual).
     example: 毎日コーヒーを飲みます。
+    pattern: "verb + ます"
+    positive_examples: ["毎日コーヒーを飲みます。", "明日、京都に行きます。", "本を読みます。"]
+    negative_examples: ["コーヒーを飲みません。", "昨日、本を読みました。", "これは本です。"]
 
   - id: verb.masen
     category: verbs
     name: "～ません"
     gloss: Polite non-past negative.
     example: テレビを見ません。
+    pattern: "verb + ませ + ん"
+    positive_examples: ["テレビを見ません。", "お酒を飲みません。", "明日は会社に行きません。"]
+    negative_examples: ["テレビを見ます。", "テレビを見ませんでした。", "テレビは好きじゃありません。"]
     requires: [verb.masu]
 
   - id: verb.mashita
@@ -216,6 +302,9 @@ concepts:
     name: "～ました"
     gloss: Polite past affirmative.
     example: 昨日、映画を見ました。
+    pattern: "verb + まし + た"
+    positive_examples: ["昨日、映画を見ました。", "朝ご飯を食べました。", "京都に行きました。"]
+    negative_examples: ["映画を見ます。", "映画を見ませんでした。", "昨日は休みでした。"]
     requires: [verb.masu]
 
   - id: verb.masendeshita
@@ -223,6 +312,9 @@ concepts:
     name: "～ませんでした"
     gloss: Polite past negative.
     example: 何も食べませんでした。
+    pattern: "verb + ませ + ん + でし + た"
+    positive_examples: ["何も食べませんでした。", "昨日は会社に行きませんでした。", "テレビを見ませんでした。"]
+    negative_examples: ["何も食べません。", "テレビを見ました。", "昨日は休みでした。"]
     requires: [verb.mashita, verb.masen]
 
   - id: negative.nanimo
@@ -230,6 +322,9 @@ concepts:
     name: "なにも + negative"
     gloss: Nothing / not anything (also どこにも, だれも).
     example: 何も買いませんでした。
+    pattern: "vocabulary: 何も + negative verb"
+    positive_examples: ["何も食べませんでした。", "何も買いません。", "今日は何もしません。"]
+    negative_examples: ["何を食べましたか。", "何か食べますか。", "全部食べました。"]
     enforced_by: vocabulary
     requires: [verb.masen]
 
@@ -238,6 +333,9 @@ concepts:
     name: "あまり／ぜんぜん + negative"
     gloss: "Not very often / not at all."
     example: あまりテレビを見ません。
+    pattern: "vocabulary: あまり／ぜんぜん + negative"
+    positive_examples: ["あまりテレビを見ません。", "ぜんぜんお酒を飲みません。", "このケーキはあまりおいしくないです。"]
+    negative_examples: ["よくテレビを見ます。", "毎日お酒を飲みます。", "とてもおいしいです。"]
     enforced_by: vocabulary
     requires: [verb.masen]
 
@@ -246,6 +344,9 @@ concepts:
     name: Relative time expressions
     gloss: きのう, あした, こんしゅう, らいねん … used without に.
     example: 来週、大阪に行きます。
+    pattern: "vocabulary: 昨日, 明日, 来週 … without に"
+    positive_examples: ["来週、大阪に行きます。", "昨日、映画を見ました。", "明日は休みです。"]
+    negative_examples: ["三時に行きます。", "日曜日に映画を見ました。", "今、三時です。"]
     enforced_by: vocabulary
 
   - id: habitual
@@ -253,6 +354,9 @@ concepts:
     name: Habitual action
     gloss: まいにち / まいあさ + ます form for routine actions.
     example: 毎朝ジョギングをします。
+    pattern: "vocabulary: 毎日／いつも + ～ます"
+    positive_examples: ["毎朝ジョギングをします。", "毎日コーヒーを飲みます。", "いつもバスで会社に行きます。"]
+    negative_examples: ["昨日、ジョギングをしました。", "明日、コーヒーを飲みます。", "今、バスで会社に行きます。"]
     enforced_by: vocabulary
     requires: [verb.masu]
 
@@ -262,30 +366,45 @@ concepts:
     name: "い-adj です"
     gloss: い-adjective as predicate, non-past.
     example: このケーキはおいしいです。
+    pattern: "い-adjective at the end, + です"
+    positive_examples: ["このケーキはおいしいです。", "今日は寒いです。", "あの本は高いです。"]
+    negative_examples: ["おいしいケーキです。", "今日は寒くないです。", "この町は静かです。"]
 
   - id: adj.na.predicate
     category: adjectives
     name: "な-adj です"
     gloss: な-adjective as predicate, non-past.
     example: この町は静かです。
+    pattern: "な-adjective + です"
+    positive_examples: ["この町は静かです。", "あの人は有名です。", "この部屋はきれいです。"]
+    negative_examples: ["静かな町です。", "この町は静かじゃありません。", "この町は大きいです。"]
 
   - id: adj.i.attributive
     category: adjectives
     name: "い-adj + N"
     gloss: い-adjective modifying a noun.
     example: 新しい靴を買いました。
+    pattern: "い-adjective + noun"
+    positive_examples: ["新しい靴を買いました。", "おいしいケーキです。", "高い時計ですね。"]
+    negative_examples: ["この靴は新しいです。", "有名なレストランです。", "このケーキはおいしくないです。"]
 
   - id: adj.na.attributive
     category: adjectives
     name: "な-adj な + N"
     gloss: な-adjective modifying a noun.
     example: 有名なレストランです。
+    pattern: "な-adjective + な + noun"
+    positive_examples: ["有名なレストランです。", "きれいな花ですね。", "便利なかばんを買いました。"]
+    negative_examples: ["このレストランは有名です。", "新しいレストランです。", "この町は静かじゃありません。"]
 
   - id: adj.i.negative
     category: adjectives
     name: "い-adj くないです"
     gloss: い-adjective non-past negative (いい → よくないです).
     example: 今日は寒くないです。
+    pattern: "い-adjective + く + ない"
+    positive_examples: ["今日は寒くないです。", "このケーキはおいしくないです。", "あの店は高くないです。"]
+    negative_examples: ["今日は寒いです。", "今日は静かじゃありません。", "昨日は寒くなかったです。"]
     requires: [adj.i.predicate]
 
   - id: adj.na.negative
@@ -293,6 +412,9 @@ concepts:
     name: "な-adj じゃありません"
     gloss: な-adjective non-past negative.
     example: この部屋は静かじゃありません。
+    pattern: "な-adjective + じゃ／では + ありません"
+    positive_examples: ["この部屋は静かじゃありません。", "あの人は有名じゃありません。", "この町はきれいではありません。"]
+    negative_examples: ["この部屋は静かです。", "これはペンじゃありません。", "今日は寒くないです。"]
     requires: [adj.na.predicate, copula.desu.negative]
 
   - id: question.donna
@@ -300,6 +422,9 @@ concepts:
     name: "どんな N"
     gloss: "What kind of N?"
     example: どんなところですか。
+    pattern: "vocabulary: どんな + noun"
+    positive_examples: ["どんなところですか。", "どんな映画が好きですか。", "どんな人ですか。"]
+    negative_examples: ["どこですか。", "何の映画ですか。", "どの人ですか。"]
     enforced_by: vocabulary
 
   # ---------------------------------------------------------------- beyond the basics
@@ -309,87 +434,132 @@ concepts:
     name: "Adjective past (～かったです／～でした)"
     gloss: Past tense of adjectives.
     example: 昨日は寒かったです。
+    pattern: "い-adjective + かっ + た; な-adjective + でし + た"
+    positive_examples: ["昨日は寒かったです。", "パーティーは楽しかったです。", "あの町は静かでした。"]
+    negative_examples: ["今日は寒いです。", "昨日は休みでした。", "あの町は静かです。"]
 
   - id: copula.past
     category: nouns
     name: "N でした"
     gloss: Polite past copula.
     example: 昨日は休みでした。
+    pattern: "noun + でし + た"
+    positive_examples: ["昨日は休みでした。", "父は先生でした。", "あれは雨でした。"]
+    negative_examples: ["今日は休みです。", "昨日は寒かったです。", "あの町は静かでした。"]
 
   - id: particle.ga.subject
     category: particles
     name: "N が"
     gloss: Subject marker (with あります／います, すき, わかる …).
     example: 庭に犬がいます。
+    pattern: "格助詞 が"
+    positive_examples: ["庭に犬がいます。", "私は寿司が好きです。", "机の上に本があります。"]
+    negative_examples: ["犬を見ました。", "寿司を食べます。", "行きましたが、何も買いませんでした。"]
 
   - id: particle.ya
     category: particles
     name: "N1 や N2"
     gloss: Non-exhaustive listing ("A, B, and so on").
     example: パンや果物を買いました。
+    pattern: "noun + や + noun"
+    positive_examples: ["パンや果物を買いました。", "本や雑誌を読みます。", "犬や猫がいます。"]
+    negative_examples: ["パンと果物を買いました。", "本を読みます。", "犬がいます。"]
 
   - id: nominalizer.no
     category: clauses
     name: "Verb の"
     gloss: Turning a verb phrase into a noun (みるのが すきです).
     example: 映画を見るのが好きです。
+    pattern: "verb + の (準体助詞)"
+    positive_examples: ["映画を見るのが好きです。", "本を読むのは楽しいです。", "泳ぐのが上手です。"]
+    negative_examples: ["私の本です。", "映画を見ます。", "日本の映画が好きです。"]
 
   - id: conj.kara.because
     category: clauses
     name: "Clause から、clause"
     gloss: Reason clause ("because").
     example: 暑いですから、窓を開けます。
+    pattern: "clause + から (接続助詞)"
+    positive_examples: ["暑いですから、窓を開けます。", "雨ですから、行きません。", "高いですから、買いません。"]
+    negative_examples: ["九時から働きます。", "カナダから来ました。", "暑いです。窓を開けます。"]
 
   - id: casual.copula
     category: casual
     name: "Plain だ"
     gloss: Casual copula.
     example: 今日は休みだ。
+    pattern: "noun or な-adjective + だ"
+    positive_examples: ["今日は休みだ。", "あれは駅だ。", "この町は静かだ。"]
+    negative_examples: ["今日は休みです。", "この町は静かです。", "あれは駅ですか。"]
 
   - id: casual.verb_past
     category: casual
     name: "Plain past (～た)"
     gloss: Casual past verb form.
     example: 昨日、映画を見た。
+    pattern: "verb + た (no ます)"
+    positive_examples: ["昨日、映画を見た。", "朝ご飯を食べた。", "京都に行った。"]
+    negative_examples: ["昨日、映画を見ました。", "朝ご飯を食べます。", "昨日は寒かった。"]
 
   - id: conj.ga.but
     category: clauses
     name: "Clause が、clause"
     gloss: Contrastive "but".
     example: 行きましたが、何も買いませんでした。
+    pattern: "clause + が (接続助詞)"
+    positive_examples: ["行きましたが、何も買いませんでした。", "高いですが、おいしいです。", "日本語は難しいですが、面白いです。"]
+    negative_examples: ["庭に犬がいます。", "高いです。おいしいです。", "高いですから、買いません。"]
 
   - id: existence.arimasu_imasu
     category: verbs
     name: "あります／います"
     gloss: Existence and location.
     example: 机の上に本があります。
+    pattern: "ある／いる; place + に before them"
+    positive_examples: ["机の上に本があります。", "庭に犬がいます。", "駅の前に銀行があります。"]
+    negative_examples: ["机の上に本を置きます。", "庭で犬を見ました。", "駅の前で会います。"]
 
   - id: verb.dictionary
     category: verbs
     name: Dictionary form
     gloss: Plain non-past verb form.
     example: 見るのが好きです。
+    pattern: "verb in 終止形／連体形 with nothing after"
+    positive_examples: ["見るのが好きです。", "明日、京都に行く。", "日本語を話すのは楽しいです。"]
+    negative_examples: ["見ます。", "本を読みました。", "映画を見たいです。"]
 
   - id: verb.mashou
     category: verbs
     name: "～ましょう／～ませんか"
     gloss: Suggestions and invitations.
     example: 一緒に行きましょう。
+    pattern: "verb + ましょう (ます, volitional)"
+    positive_examples: ["一緒に行きましょう。", "コーヒーを飲みましょう。", "ちょっと休みましょう。"]
+    negative_examples: ["一緒に行きます。", "ちょっと休みます。", "コーヒーを飲みました。"]
 
   - id: verb.tai
     category: verbs
     name: "～たいです"
     gloss: Wanting to do something.
     example: 寿司を食べたいです。
+    pattern: "verb + たい"
+    positive_examples: ["寿司を食べたいです。", "日本に行きたいです。", "映画を見たいです。"]
+    negative_examples: ["寿司を食べます。", "寿司が好きです。", "日本に行きました。"]
 
   - id: verb.te
     category: verbs
     name: て-form
     gloss: Connective form and its uses (てください, ています …).
     example: ちょっと待ってください。
+    pattern: "verb (or い-adjective) + て／で (接続助詞)"
+    positive_examples: ["ちょっと待ってください。", "朝起きて、コーヒーを飲みます。", "名前を書いてください。"]
+    negative_examples: ["ちょっと待ちます。", "コーヒーを飲みました。", "名前を書きます。"]
 
   - id: verb.nai
     category: verbs
     name: ない-form
     gloss: Plain negative and ないでください.
     example: 写真を撮らないでください。
+    pattern: "verb + ない"
+    positive_examples: ["写真を撮らないでください。", "たばこを吸わないでください。", "明日は行かない。"]
+    negative_examples: ["写真を撮ってください。", "たばこを吸いません。", "明日は行きません。"]

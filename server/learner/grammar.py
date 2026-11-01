@@ -124,6 +124,81 @@ _PARTICLES = {
 }
 
 
+# Cues that narrow a particle's meaning, from POS and lemma (never surface regex).
+# Without a cue, a particle keeps all its meanings (any one known licenses it).
+_TIME_COUNTERS = {"時", "分", "秒", "日", "月", "年", "週"}            # 3時, 五日, 四月
+_NOT_TIME = {"前", "後", "上", "下", "中", "間", "隣", "横", "外", "内", "後ろ", "近く", "辺"}
+_PEOPLE = {"友達", "母", "父", "家族", "先生", "人", "方", "彼", "彼女", "妻", "夫", "主人", "家内",
+           "子供", "子ども", "兄", "姉", "弟", "妹", "社長", "皆", "皆さん", "私", "貴方", "僕", "同僚"}
+_HONORIFICS = {"さん", "様", "君", "ちゃん", "先生"}
+_ORGS = {"会社", "銀行", "大学", "学校", "支社", "大使館", "病院", "ホテル", "店", "デパート"}
+_VEHICLES = {"電車", "バス", "車", "タクシー", "自転車", "飛行機", "地下鉄", "新幹線", "船", "バイク", "自動車"}
+_MOTION = {"行く", "来る", "帰る", "入る", "着く", "出かける", "戻る", "登る", "上る", "乗る", "寄る", "引っ越す"}
+_TO_PERSON = {"会う", "電話", "上げる", "あげる", "聞く", "言う", "送る", "教える", "見せる", "貸す",
+              "返す", "渡す", "尋ねる", "書く", "話す"}
+
+
+def _is_time(toks, k) -> bool:
+    """toks[k] ends a time expression: 七時, 日曜日, 朝, 来週."""
+    if k < 0:
+        return False
+    t = toks[k]
+    if t.pos3 == "助数詞可能" and t.lemma in _TIME_COUNTERS:
+        return k > 0 and toks[k - 1].pos2 == "数詞"
+    return t.pos3 == "副詞可能" and t.lemma not in _NOT_TIME
+
+
+def _is_person(toks, k) -> bool:
+    if k < 0:
+        return False
+    t = toks[k]
+    return t.pos3 == "人名" or t.lemma in _PEOPLE or (t.pos1 == "接尾辞" and t.lemma in _HONORIFICS)
+
+
+def _next_verb(toks, i) -> str | None:
+    """The verb a particle at i depends on (電話 for 電話します), up to the clause end."""
+    for k in range(i + 1, len(toks)):
+        t = toks[k]
+        if t.pos1 == "補助記号" or (t.pos1 == "助詞" and t.pos2 == "接続助詞"):
+            return None
+        if t.pos1 == "動詞":
+            return toks[k - 1].lemma if t.lemma == "為る" and k > i + 1 else t.lemma
+    return None
+
+
+def _particle_options(toks, i, opts: tuple) -> tuple:
+    t = toks[i]
+    prev, nxt = i - 1, toks[i + 1] if i + 1 < len(toks) else None
+    if opts == NI:
+        if _is_time(toks, prev):
+            return ("particle.ni.time",)
+        verb = _next_verb(toks, i)
+        if verb in _MOTION:
+            return ("particle.ni.destination",)
+        if verb in _TO_PERSON:
+            return ("particle.ni.target",)
+        if verb in ("有る", "居る"):               # 庭に犬がいます: place of existence
+            return ("existence.arimasu_imasu",)
+        return opts
+    if opts == DE:
+        return ("particle.de.means",) if prev >= 0 and toks[prev].lemma in _VEHICLES else ("particle.de.location",)
+    if t.surface == "から" and t.pos2 == "格助詞":
+        return ("kara.made.time",) if _is_time(toks, prev) else ("particle.kara.origin",)
+    if t.surface == "と" and t.pos2 == "格助詞":
+        if _is_person(toks, prev):
+            return ("particle.to.and", "particle.to.with") if nxt and _is_person(toks, i + 1) \
+                else ("particle.to.with",)
+        return ("particle.to.and",)
+    if opts == NO:
+        if prev >= 0 and (toks[prev].pos3 == "組織名" or toks[prev].lemma in _ORGS) \
+                and _is_person(toks, i + 1):
+            return ("no.affiliation",)                   # ABC銀行の鈴木さん
+        if _is_person(toks, prev) or (prev >= 0 and toks[prev].pos1 == "代名詞"):
+            return ("no.possession",)                    # 私の傘, 友達の家
+        return ("no.modifier",)                          # 日本の車
+    return opts
+
+
 def _lemmas(toks, i, n):
     return [t.lemma for t in toks[i:i + n]]
 
@@ -167,7 +242,8 @@ def _verb_form(toks: list, i: int) -> Hit:
 def _copula_negative(toks: list, k: int) -> int:
     """If じゃ/では ありません starts at k, return its length, else 0."""
     t = toks[k]
-    if t.lemma != "だ" or t.surface not in ("じゃ", "で"):
+    # じゃ／で as the copula, or で tagged as a particle (先生ではありません)
+    if not ((t.lemma == "だ" and t.surface in ("じゃ", "で")) or (t.pos1 == "助詞" and t.surface == "で")):
         return 0
     j = k + 1
     if j < len(toks) and toks[j].surface == "は":  # では
@@ -254,15 +330,22 @@ def detect(toks: list) -> list:
                 add(Hit((), "でしょう", i, i + 1, [i]))
             elif t.lemma == "です":
                 add(Hit(("copula.desu",), "N です", i, i + 1, [i]))
+            elif t.lemma == "だ" and t.surface == "な" and i > 0 and toks[i - 1].pos3 == "形状詞可能":
+                # 便利なかばん: UniDic tags 便利 as a noun usable as a な-adjective
+                add(Hit(("adj.na.attributive",), "な-adjective + な + noun", i - 1, i + 1, [i]))
             elif t.lemma == "だ":
                 add(Hit(("casual.copula",), "plain だ", i, i + 1, [i]))
             else:
                 add(Hit((), f"auxiliary {t.surface} ({t.lemma})", i, i + 1, [i]))
+
+        elif t.pos1 == "助詞" and _copula_negative(toks, i):   # N では ありません
+            n = _copula_negative(toks, i)
+            add(Hit(("copula.desu.negative",), "N ではありません", i, i + n, list(range(i, i + n))))
 
         elif t.pos1 == "助詞":
             opts = _PARTICLES.get((t.pos2, t.surface))
             if opts is None:
                 add(Hit((), f"particle {t.surface}", i, i + 1, [i]))
             else:
-                add(Hit(opts, f"particle {t.surface}", i, i + 1, [i]))
+                add(Hit(_particle_options(toks, i, opts), f"particle {t.surface}", i, i + 1, [i]))
     return hits

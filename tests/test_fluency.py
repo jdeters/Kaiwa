@@ -199,3 +199,152 @@ def test_lesson_dates_kept_and_new_lessons_dated_today(tmp_path):
     dates = P.config_lesson_dates(P.load_config(str(cfg)))["jfbp-r4-kana"]
     assert dates == {1: date(2026, 10, 10), 2: date(2026, 11, 1)}
     assert P.config_lesson_dates({"textbooks": {"b": [3]}}) == {"b": {3: None}}   # older list form
+
+
+# ---------------------------------------------------------------- R2 grammar detectors
+
+from server.learner import morph, validator                      # noqa: E402
+from server.learner.profile import Profile                       # noqa: E402
+
+CONCEPTS = grammar.load_concepts()
+DETECTED = [cid for cid, c in CONCEPTS.items() if c.get("enforced_by") != "vocabulary"]
+
+
+def _detected(text: str, cid: str) -> bool:
+    return any(cid in h.options for h in grammar.detect(morph.tokenize(text)))
+
+
+def test_every_grammar_point_has_a_pattern_and_examples():
+    for cid, c in CONCEPTS.items():
+        assert c.get("pattern"), cid
+        assert len(c["positive_examples"]) >= 3 and len(c["negative_examples"]) >= 3, cid
+
+
+@pytest.mark.parametrize("cid", DETECTED)
+def test_detector_matches_its_positive_examples(cid):
+    for text in CONCEPTS[cid]["positive_examples"]:
+        assert _detected(text, cid), f"{cid}: {text}"
+
+
+@pytest.mark.parametrize("cid", DETECTED)
+def test_detector_rejects_its_negative_examples(cid):
+    for text in CONCEPTS[cid]["negative_examples"]:
+        assert not _detected(text, cid), f"{cid}: {text}"
+
+
+# ---------------------------------------------------------------- R2 lemma matching
+
+@pytest.mark.parametrize("text,lemma,reading", [
+    ("食べませんでした", "食べる", "たべる"),
+    ("飲みました", "飲む", "のむ"),
+    ("行きます", "行く", "いく"),
+    ("来ません", "来る", "くる"),
+    ("見ました", "見る", "みる"),
+    ("寒くないです", "寒い", "さむい"),
+    ("高かった", "高い", "たかい"),
+    ("分かります", "分かる", "わかる"),
+    ("わかります", "分かる", "わかる"),           # kana spelling → the same lemma
+    ("書いて", "書く", "かく"),
+    ("待って", "待つ", "まつ"),
+    ("勉強しました", "勉強", "べんきょう"),
+])
+def test_conjugated_and_variant_forms_map_to_their_lemma(text, lemma, reading):
+    t = morph.tokenize(text)[0]
+    assert (t.lemma, t.lform) == (lemma, reading)
+
+
+# ---------------------------------------------------------------- R2 coverage
+
+def _scene_profile():
+    words = [{"lemma": l, "reading": r, "meaning": "", "tier": "familiar", "source": "test", "lesson": None}
+             for l, r in [("友達", "ともだち"), ("映画", "えいが"), ("見る", "みる"), ("本", "ほん"),
+                          ("読む", "よむ"), ("昨日", "きのう"), ("やる", "やる")]]
+    return Profile({"textbook": "jfbp-r4-kana", "lesson": 10, "phrases": [], "words": words,
+                    "grammar": sorted(grammar.concepts_through(grammar.load_textbook("jfbp-r4-kana"), 10))})
+
+
+def test_one_unknown_word_fails_and_the_swap_passes():
+    p = _scene_profile()
+    bad = validator.validate("昨日、友達と映画を見ました。雑誌を読みました。", p)
+    assert [v.text for v in bad.violations] == ["雑誌"]
+    assert validator.validate("昨日、友達と映画を見ました。本を読みました。", p).ok
+
+
+def test_cast_names_and_numerals_pass_other_names_fail():
+    p = _scene_profile()
+    names = {"田中", "ジャスティン"}
+    assert validator.validate("田中さんは3時に本を読みました。", p, names=names).ok
+    assert validator.validate("ジャスティンさんと映画を見ました。", p, names=names).ok
+    r = validator.validate("鈴木さんと映画を見ました。", p, names=names)
+    assert [v.text for v in r.violations] == ["鈴木"]
+
+
+def test_kanji_homophones_of_known_words_fail():
+    p = _scene_profile()
+    assert validator.validate("やります。", p).ok
+    assert not validator.validate("殺ります。", p).ok             # sounds like やる; another word
+
+
+# ---------------------------------------------------------------- R2 repair loop (mocked LLM)
+
+from server.fluency import scene as S                         # noqa: E402
+
+GOOD = {"title": "t", "lines": [{"speaker": "A", "japanese": "昨日、友達と映画を見ました。", "reading": "", "english": ""},
+                                {"speaker": "B", "japanese": "本を読みました。", "reading": "", "english": ""}]}
+BAD = {"title": "t", "lines": [{"speaker": "A", "japanese": "雑誌を読みました。", "reading": "", "english": ""}]}
+NO_TARGET = {"title": "t", "lines": [{"speaker": "A", "japanese": "本を読みました。", "reading": "", "english": ""}]}
+TARGETS = [{"kind": "word", "item": "映画", "label": "映画"}]
+
+
+def _drafter(*scenes):
+    """A fake LLM returning the given scenes in turn (then the last one forever)."""
+    calls = []
+    def draft(messages):
+        calls.append(list(messages))   # a copy: the loop extends its list
+        return scenes[min(len(calls) - 1, len(scenes) - 1)]
+    return draft, calls
+
+
+def _run(draft, cached=()):
+    logs = []
+    out = S.generate_scene(draft, _scene_profile(), TARGETS, CFG, setting="a café", concepts=CONCEPTS,
+                           cached=list(cached), log=logs.append)
+    return out, logs
+
+
+def test_repair_loop_passes_after_n_failures_and_sends_the_failures_back():
+    draft, calls = _drafter(BAD, BAD, GOOD)
+    out, logs = _run(draft)
+    assert out["status"] == "ok" and len(calls) == 3
+    assert "雑誌" in calls[1][-1]["content"]                 # the repair names the failing word
+    assert logs[0]["drafts"] == 3 and not logs[0]["first_pass"] and logs[0]["status"] == "ok"
+
+
+def test_repair_loop_is_bounded_then_falls_back_to_a_cached_scene():
+    draft, calls = _drafter(BAD)
+    out, logs = _run(draft, cached=[{**GOOD, "id": 7, "cast": []}])
+    bound = (CFG["max_repair_attempts"] + 1) * (CFG["max_regenerations"] + 1)
+    assert len(calls) == bound
+    assert sum(1 for m in calls if len(m) == 1) == CFG["max_regenerations"] + 1   # fresh starts
+    assert out["status"] == "fallback" and out["id"] == 7 and logs[0]["status"] == "fallback"
+
+
+def test_all_attempts_failing_without_cache_returns_none_and_logs_failure():
+    draft, calls = _drafter(BAD)
+    out, logs = _run(draft)
+    assert out is None and logs[0]["status"] == "failed" and len(logs[0]["failures"]) == len(calls)
+
+
+def test_missing_target_is_retried_then_accepted_and_logged():
+    draft, calls = _drafter(NO_TARGET)
+    out, logs = _run(draft)
+    assert len(calls) == CFG["max_repair_attempts"] + 1
+    assert out["status"] == "missed_targets" and out["missed"] == ["映画"]
+    assert logs[0]["first_pass"]                              # it validated; only the target was missing
+
+
+def test_first_draft_passing_is_first_pass():
+    draft, calls = _drafter(GOOD)
+    out, logs = _run(draft)
+    assert out["status"] == "ok" and out["targets"] == ["映画"] and len(calls) == 1
+    assert logs[0]["first_pass"] and logs[0]["drafts"] == 1

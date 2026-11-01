@@ -25,6 +25,7 @@ class Tok:
     cform: str
     start: int      # char offsets in the analyzed text
     end: int
+    pos3: str = ""  # finer class: 人名 / 地名 / 組織名, 助数詞可能, 副詞可能 …
 
     @property
     def content(self) -> bool:
@@ -71,6 +72,6 @@ def tokenize(text: str) -> list[Tok]:
             lform=kata_to_hira(_f(f.lForm)),
             kana=kata_to_hira(_f(f.kana) or w.surface),
             ctype=_f(f.cType), cform=_f(f.cForm),
-            start=start, end=end,
+            start=start, end=end, pos3=_f(f.pos3),
         ))
     return out

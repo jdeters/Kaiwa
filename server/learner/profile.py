@@ -238,6 +238,7 @@ def build(cfg: dict) -> dict:
                 # よやく → よ + やく), so trust readings, not guessed lemmas, and match
                 # the entry whole. Its pieces wait for corroboration (below).
                 add_reading(_hira(variant), meaning, tier, source, n, part=len(content) > 1)
+                words[f"reading:{_hira(variant)}"].setdefault("text", variant)   # シドニー, as written
                 whole_kana.add(_hira(variant))
                 for t in content:
                     if len(t.lform) >= 2:
@@ -330,12 +331,26 @@ def kana_spellings(words, kanji_readings: dict, kanji_words=()) -> dict:
     doesn't mark common count only with learned kanji (何曜日, not 殺る for やる)."""
     words = list(words)
     learned = {c for w in kanji_words for c in w}
-    with_kanji = ({w["reading"] for w in words if not w["lemma"].startswith("reading:")}
-                  | set(kanji_readings.values()))
+    # a kana word that is also a Core 2000 word is spelled as the card spells it
+    # (みせ → 店): exact, and needed when only the textbook route makes it
+    # eligible (R1) — the Core card may not be mature yet
+    core_spelling: dict = {}
+    for orth, reading in kanji_readings.items():
+        core_spelling.setdefault(reading, []).append(orth)
+    for w in words:
+        if not w["lemma"].startswith("reading:") and _has_kanji(w["lemma"]) and not w.get("part"):
+            core_spelling.setdefault(w["reading"], [])
+            if w["lemma"] not in core_spelling[w["reading"]]:
+                core_spelling[w["reading"]].append(w["lemma"])
     out = {}
     for w in words:
         kana = w["reading"]
-        if w["lemma"].startswith("reading:") and not w.get("part") and kana not in with_kanji:
+        if w["lemma"].startswith("reading:") and kana in core_spelling:
+            out[kana] = [[orth, True] for orth in core_spelling[kana]]
+            continue
+        # pieces count too (べんきょう of べんきょうをします); with no meaning of their
+        # own, only an unambiguous spelling is taken
+        if w["lemma"].startswith("reading:"):
             forms, seen = [], set()
             for form, common in dictionary.spellings_of(kana, w.get("meaning", "")):
                 if form not in seen and (common or all(c in learned for c in form if _has_kanji(c))):
@@ -447,7 +462,10 @@ class Profile:
             return True
         if tok.key in self.lemmas or tok.lemma in self.lemmas or tok.key in self.spelled:
             return True
-        return bool(tok.lform) and tok.lform in self.readings
+        # by reading only when written in kana: a kanji spelling that merely sounds
+        # like a known word is another word (殺る is not やる, 前部 is not ぜんぶ)
+        return bool(tok.lform) and tok.lform in self.readings and not any(
+            "一" <= c <= "鿿" for c in tok.surface)
 
     def word_id(self, tok: morph.Tok) -> str | None:
         """Tracking id of a known content word, or None (unknown words,
@@ -506,6 +524,15 @@ class Profile:
             covered.add(w["reading"])
         for w in self.snapshot["words"]:
             if w["lemma"].startswith("reading:") and w["reading"] not in covered:
-                out.append(w["reading"])
+                # in its normal spelling, so it's written that way (and parses):
+                # 店(みせ) not みせ, シドニー not しどにー
+                forms = self.kana_spellings.get(w["reading"])
+                text = w.get("text", "")
+                if forms:
+                    out.append(f"{forms[0][0]}({w['reading']})")
+                elif text and any("ァ" <= c <= "ヺ" for c in text):
+                    out.append(text)
+                else:
+                    out.append(w["reading"])
                 covered.add(w["reading"])
         return out
