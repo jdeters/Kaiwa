@@ -18,7 +18,7 @@ def make_scene(client, model: str, setting: str | None = None, cast: list = (),
     rng = rng or random.Random()
     profile, cfg = learner.eligible(), config.load()
     concepts = learner._cache["concepts"]
-    targets = targets if targets is not None else scene.select_targets(profile, cfg, rng)
+    targets = targets if targets is not None else scene.select_targets(profile, cfg, rng, db.fluency_events())
     draft = scene.claude_drafter(client, model, scene.scene_system_prompt(profile, concepts))
     entries = []
     out = scene.generate_scene(draft, profile, targets, cfg, setting=setting or rng.choice(DEFAULT_SETTINGS),

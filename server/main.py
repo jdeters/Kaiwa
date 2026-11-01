@@ -186,7 +186,7 @@ def create_session(body: dict = Body(...)):   # sync: practice scenes call Claud
     if learner.profile():
         pool = mode == "practice"   # a scene picks 2–3 from a bigger pool that fit together
         targets = learner.choose_targets(
-            db.observation_events(),
+            db.fluency_events(),
             n_grammar=learner.POOL_GRAMMAR if pool else learner.N_GRAMMAR_TARGETS,
             n_words=learner.POOL_WORDS if pool else learner.N_WORD_TARGETS)
     if mode == "practice" and targets:
@@ -254,6 +254,11 @@ async def chat(req: Request):
             return
         mid = db.add_message(sid, "assistant", r["japanese"], translation=r["english"],
                              meta=r["meta"])
+        try:   # what the partner said exposed its words and grammar (R3; recency for R5)
+            fluency_events.present_scene(sid, {"lines": [{"japanese": r["japanese"]}]},
+                                         learner.eligible(), db.add_exposures)
+        except Exception:
+            pass
         final = {
             "done": True, "message_id": mid, "tokens": r["tokens"],
             "romaji": jp.romaji(r["japanese"]), "speak": r["japanese"],

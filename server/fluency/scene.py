@@ -35,28 +35,26 @@ SCENE_SCHEMA = {
 
 # ------------------------------------------------------------------ targets
 
-def select_targets(profile: Profile, cfg: dict, rng: random.Random | None = None, rank=None) -> list:
-    """`scene_target_words` words and `scene_target_grammar` grammar points.
-    rank(candidates) orders (kind, item) pairs, most needed first: the R5
-    priority queue. Without it, items are shuffled."""
+def select_targets(profile: Profile, cfg: dict, rng: random.Random | None = None, events=()) -> list:
+    """`scene_target_words` words and `scene_target_grammar` grammar points from
+    the R5 priority queue (speed and consistency), given the learner's R3 events."""
+    from . import scheduler
     rng = rng or random.Random()
     concepts = grammar.load_concepts()
     records = {w["lemma"]: w for w in profile.snapshot["words"]}
-    words = [("word", w) for w in profile.word_list() if _practicable(records.get(w, {}))]
-    gram = [("grammar", g) for g in sorted(profile.grammar)
+    words = [w for w in profile.word_list() if _practicable(records.get(w, {}))]
+    gram = [g for g in sorted(profile.grammar)
             if concepts.get(g, {}).get("enforced_by") != "vocabulary" and g != "copula.desu"]
-    order = rank or (lambda items: rng.sample(items, len(items)))
-    picked = order(words)[:cfg["scene_target_words"]] + order(gram)[:cfg["scene_target_grammar"]]
-    meanings = {w["lemma"]: w.get("meaning", "") for w in profile.snapshot["words"]}
+    stats = scheduler.item_stats(events, {**{w: "word" for w in words}, **{g: "grammar" for g in gram}}, cfg)
     out = []
-    for kind, item in picked:
-        if kind == "word":
-            out.append({"kind": kind, "item": item, "label": item.removeprefix("reading:"),
-                        "meaning": meanings.get(item, "")})
-        else:
-            c = concepts[item]
-            out.append({"kind": kind, "item": item, "label": c["name"], "meaning": c["gloss"],
-                        "example": c.get("example", "")})
+    for item in scheduler.pick(words, stats, cfg["scene_target_words"], cfg, rng):
+        out.append({"kind": "word", "item": item, "label": item.removeprefix("reading:"),
+                    "meaning": records.get(item, {}).get("meaning", ""),
+                    "reason": scheduler.reason(stats[item], cfg)})
+    for item in scheduler.pick(gram, stats, cfg["scene_target_grammar"], cfg, rng):
+        c = concepts[item]
+        out.append({"kind": "grammar", "item": item, "label": c["name"], "meaning": c["gloss"],
+                    "example": c.get("example", ""), "reason": scheduler.reason(stats[item], cfg)})
     return out
 
 
@@ -69,7 +67,7 @@ def _practicable(rec: dict) -> bool:
     and not a fragment the deck marks as such ("the year...", "[I am] Smith.")."""
     meaning = rec.get("meaning", "")
     if rec.get("lemma", "").startswith("reading:"):
-        if rec["reading"].endswith(_PHRASE_ENDINGS):
+        if rec["reading"].endswith(_PHRASE_ENDINGS) or rec["reading"].startswith(("-", "ー", "～")):
             return False
         if "..." in meaning or "…" in meaning or meaning.startswith("["):
             return False

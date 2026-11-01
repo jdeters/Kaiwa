@@ -225,3 +225,13 @@ Sources: FSRS algorithm description (expertium.github.io/Algorithm.html); "Imple
 - `getReviewsOfCards` works, giving exact last-review times.
 - The deck's desired retention is 0.9, so interval = S.
 - First eligible import: 188 Core 2000 words (196 under 21 days, 30 overdue, 14 with too many lapses, 6 leeches, 10 in learning) and 709 of 914 words overall. Grammar: 40 of 43 points (lesson 11 held back until 2026-11-11). The session-start import takes about 5 seconds.
+
+## Phase 2 progress
+
+| Req | Commit | Notes |
+|---|---|---|
+| R1 | `59f6f79`, `578be4d` | Verified against the live Anki: interval = FSRS stability at desired retention 0.9 |
+| R2 | `3b17419` | 75% first-pass validation measured on 8 live scenes |
+| R3 | `1af82b6` | Partner replies also log exposures (recency) |
+| R4 | `7fcf654` | Word timestamps snapped to VAD speech stretches (Whisper alone measured an 850 ms pause as 360 ms) |
+| R5 | (this commit) | C3 resolved: the interval scheduler is retired. New config key `target_pool_factor: 3` |

@@ -15,7 +15,8 @@ import time
 from datetime import date, datetime
 
 from ..fluency import config as fluency_config
-from ..fluency import eligibility
+from ..fluency import eligibility, scheduler
+from ..fluency import scene as fluency_scene
 from . import anki, display, generate, grammar, ime, morph, practice, production, validator
 from . import profile as profile_store
 from .profile import SNAPSHOT_PATH, Profile
@@ -265,73 +266,28 @@ def _word_meaning(word_id: str) -> str:
 
 def choose_targets(events: list, rng: random.Random | None = None,
                    n_grammar: int = N_GRAMMAR_TARGETS, n_words: int = N_WORD_TARGETS) -> list:
-    """Practice targets for a new conversation: a few grammar points and words,
-    picked by practice.pick from the learner's observation history."""
+    """Practice targets for a new conversation: a few eligible grammar points and
+    words, ranked by the R5 scheduler (speed and consistency) from the R3 events."""
     p = eligible()
     if p is None:
         return []
     concepts = _cache["concepts"]
-    # grammar from the newest lessons first (the least automatic) — how far into
-    # its book a point is first taught, across the learner's books; points turned
-    # on by hand count as the newest. Skip word-like concepts and the bare copula,
-    # which every sentence uses.
-    totals = {b["id"]: b["lessons_total"] or 1 for b in grammar.list_textbooks()}
-    taught = grammar.taught_in(p.textbooks)
-    depth = {cid: min(n / totals.get(b, 1) for b, n in places) for cid, places in taught.items()}
-    by_lesson = sorted(((depth.get(cid, 2.0), cid) for cid in p.grammar), reverse=True)
-    gram = [("grammar", cid) for _, cid in by_lesson
+    cfg = fluency_config.load()
+    records = {w["lemma"]: w for w in p.snapshot["words"]}
+    words = [w for w in p.word_list() if fluency_scene._practicable(records.get(w, {}))]
+    gram = [cid for cid in sorted(p.grammar)       # word-like points and the bare copula aren't targets
             if concepts.get(cid, {}).get("enforced_by") != "vocabulary" and cid != "copula.desu"]
-    words = [("word", w) for w in p.word_list()]
-    states = practice.replay(events)
-    now = time.time()
+    stats = scheduler.item_stats(events, {**{w: "word" for w in words}, **{g: "grammar" for g in gram}}, cfg)
     rng = rng or random.Random()
-    picked = (practice.pick(gram, states, now, n_grammar, rng)
-              + practice.pick(words, states, now, n_words, rng))
     out = []
-    for (kind, item), reason in picked:
-        if kind == "grammar":
-            c = concepts[item]
-            out.append({"kind": kind, "item": item, "label": c["name"], "meaning": c["gloss"],
-                        "example": c["example"], "reason": reason})
-        else:
-            out.append({"kind": kind, "item": item, "label": word_label(item),
-                        "meaning": _word_meaning(item), "reason": reason})
+    for item in scheduler.pick(gram, stats, n_grammar, cfg, rng):
+        c = concepts[item]
+        out.append({"kind": "grammar", "item": item, "label": c["name"], "meaning": c["gloss"],
+                    "example": c["example"], "reason": scheduler.reason(stats[item], cfg)})
+    for item in scheduler.pick(words, stats, n_words, cfg, rng):
+        out.append({"kind": "word", "item": item, "label": word_label(item),
+                    "meaning": _word_meaning(item), "reason": scheduler.reason(stats[item], cfg)})
     return out
-
-
-SCENE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "title": {"type": "string"},
-        "setting": {"type": "string"},
-        "ai_role": {"type": "string"},
-        "user_role": {"type": "string"},
-        "goal": {"type": "string"},
-        "intro": {"type": "string"},
-        "key_words": {"type": "array", "items": {"type": "string"}},
-        "targets": {"type": "array", "items": {"type": "string"}},
-    },
-    "required": ["title", "setting", "ai_role", "user_role", "goal", "intro", "key_words", "targets"],
-    "additionalProperties": False,
-}
-
-
-# Varied everyday settings to draw from: left alone, scene design gravitates to
-# restaurants. Each new scene is offered a random few.
-SCENE_SETTINGS = [
-    "a coworker's desk during a break at the office", "a train station ticket gate",
-    "a neighbor's doorstep in your apartment building", "a hobby class (cooking, pottery, guitar…)",
-    "a doctor's or dentist's reception desk", "a hotel front desk at check-in",
-    "a phone call with a friend making weekend plans", "a park on a sunny morning",
-    "a bookstore or library counter", "a gym or swimming pool reception",
-    "a friend's home, visiting for the first time", "a taxi ride", "a post office counter",
-    "a business meeting introducing yourself to a client", "a bus stop asking about routes",
-    "a supermarket checkout", "a clothing store fitting room", "a festival or event booth",
-    "an electronics store", "a language exchange meetup", "a school or university office",
-    "a hair salon", "a pharmacy", "a lost-and-found counter", "a museum or temple entrance",
-    "a garden helping a neighbor", "a car or bike rental shop", "a birthday party",
-]
-
 
 def trim_targets(targets: list) -> list:
     """A candidate pool cut to a session's worth, keeping grammar and words mixed."""

@@ -38,6 +38,10 @@ w_new: 1.5
 w_error: 1.0
 automatized_cv: 0.2
 automatized_damping: 0.25
+# Targets are sampled from the top (target_pool_factor × the number wanted) of
+# the ranked queue, not taken strictly in order: with no latency data yet, many
+# items tie and the stable tie order (item id) would always pick neighbours.
+target_pool_factor: 3
 
 # --- R6 session flow ---------------------------------------------------------
 retell_limits_s: [90, 60, 45]

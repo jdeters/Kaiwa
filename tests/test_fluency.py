@@ -524,3 +524,103 @@ def test_vad_refinement_recovers_real_pauses():
     assert m["silent_pause_count"] == 2 and m["mean_pause_ms"] == pytest.approx(656, abs=1)
     assert m["mid_clause_pause_ratio"] == 0.0                                  # after 、 and 。
     assert M.refine_with_vad(words, []) == words                               # no VAD: unchanged
+
+
+# ---------------------------------------------------------------- R5 scheduler
+
+import random as _random                                        # noqa: E402
+
+from server.fluency import scheduler as R                        # noqa: E402
+
+
+def stats(**kw):
+    return R.ItemStats(**{"item_id": "x", "kind": "word", **kw})
+
+
+def test_priority_terms_one_at_a_time():
+    base = dict(n=4, mean_lat=1000.0, cv=0.0, baseline=1000.0, days_since=0.0)   # n<5: not automatized
+    assert R.priority(stats(**base), CFG) == 0.0                                   # nothing to gain
+    assert R.priority(stats(**{**base, "mean_lat": 1500.0}), CFG) == pytest.approx(0.5)   # slowness 0.5
+    assert R.priority(stats(**{**base, "mean_lat": 9000.0}), CFG) == pytest.approx(2.0)   # capped
+    assert R.priority(stats(**{**base, "mean_lat": 500.0}), CFG) == 0.0            # faster: no credit
+    assert R.priority(stats(**{**base, "cv": 0.3}), CFG) == pytest.approx(0.3)     # variability
+    assert R.priority(stats(**{**base, "days_since": 3.5}), CFG) == pytest.approx(0.25)   # 0.5 × 3.5/7
+    assert R.priority(stats(**{**base, "days_since": 30}), CFG) == pytest.approx(0.5)     # staleness ≤ 1
+    assert R.priority(stats(**{**base, "error": True}), CFG) == pytest.approx(1.0)        # w_error
+
+
+def test_new_item_priority_is_novelty_plus_staleness_plus_typical_cv():
+    assert R.priority(stats(n=0, cv=0.2, days_since=None), CFG) == pytest.approx(1.5 + 0.5 + 0.2)
+
+
+def test_automatized_items_are_damped_not_dropped():
+    s = stats(n=8, mean_lat=900.0, cv=0.15, baseline=1000.0, days_since=7)
+    assert R.automatized(s, CFG)
+    assert R.priority(s, CFG) == pytest.approx((0.15 + 0.5) * 0.25)
+    assert not R.automatized(stats(n=8, mean_lat=900.0, cv=0.25, baseline=1000.0), CFG)   # too variable
+    assert not R.automatized(stats(n=4, mean_lat=900.0, cv=0.1, baseline=1000.0), CFG)    # too few
+
+
+def _drills(item, lats, t0, correct=True, task="warmup_drill"):
+    return [EV.response(1, task, t0 + k, t0 + k + lat / 1000, item_id=item, correct=correct)
+            for k, lat in enumerate(lats)]
+
+
+def test_item_stats_fallback_cv_for_few_observations():
+    events = (_drills("a", [800, 1000, 1200, 900, 1100], 0) + _drills("b", [600, 600, 600, 600, 900], 100)
+              + _drills("c", [700, 2000], 200))
+    s = R.item_stats(events, {"a": "word", "b": "word", "c": "word", "d": "word"}, CFG, now=1000)
+    own_a, own_b = s["a"].cv, s["b"].cv
+    assert s["c"].n == 2 and s["c"].cv == pytest.approx((own_a + own_b) / 2)   # median of a and b
+    assert s["d"].n == 0 and s["d"].cv == pytest.approx((own_a + own_b) / 2)
+    assert s["a"].baseline == pytest.approx(statistics_median([1000, 660, 1350]))
+
+
+def statistics_median(xs):
+    import statistics
+    return statistics.median(xs)
+
+
+def test_exposures_feed_recency_only_and_errors_flag_until_corrected():
+    events = [EV.ExposureEvent(1, 5, "a", 0.0)] + _drills("b", [800], 0.0, correct=False)
+    s = R.item_stats(events, {"a": "word", "b": "word"}, CFG, now=2 * R.DAY)
+    assert s["a"].n == 0 and s["a"].days_since == pytest.approx(2.0)
+    assert s["b"].error and s["b"].n == 0
+    s = R.item_stats(events + _drills("b", [700], 10.0), {"b": "word"}, CFG, now=2 * R.DAY)
+    assert not s["b"].error and s["b"].n == 1
+
+
+def test_ties_are_ordered_by_item_id():
+    same = {k: stats(item_id=k, n=0, cv=0.0) for k in ("c", "a", "b")}
+    assert R.rank(same, CFG) == ["a", "b", "c"]
+
+
+def test_pick_samples_the_top_of_the_queue_in_rank_order():
+    st = {f"w{k:02}": stats(item_id=f"w{k:02}", n=5, mean_lat=1000.0 + k * 100, cv=0.0,
+                            baseline=1000.0, days_since=0.0) for k in range(30)}
+    picked = R.pick(list(st), st, 3, CFG, _random.Random(1))
+    top = R.rank(st, CFG)[:3 * CFG["target_pool_factor"]]
+    assert len(picked) == 3 and set(picked) <= set(top) and picked == [x for x in top if x in picked]
+
+
+def test_simulated_power_law_practice_lowers_priority():
+    """Item 'p' is drilled daily; its latency follows the power law of practice
+    (L = 600 + 1800·k^-0.7, ±5% noise). Four background items sit at ~700 ms;
+    'u' is never practiced. p's priority should fall and stay below u's."""
+    rng = _random.Random(7)
+    events, k, history = [], 0, []
+    items = {"p": "word", "u": "word", **{f"bg{i}": "word" for i in range(4)}}
+    for day in range(12):
+        t0 = day * R.DAY
+        lats = []
+        for _ in range(5):
+            k += 1
+            lats.append((600 + 1800 * k ** -0.7) * rng.uniform(0.95, 1.05))
+        events += _drills("p", lats, t0)
+        for i in range(4):
+            events += _drills(f"bg{i}", [700 * rng.uniform(0.97, 1.03) for _ in range(5)], t0 + 100)
+        s = R.item_stats(events, items, CFG, now=t0 + 3600)
+        history.append(R.priority(s["p"], CFG))
+        assert R.priority(s["u"], CFG) > history[-1]
+    assert history[0] > history[5] > history[-1]
+    assert history[-1] < 0.5 * history[0]

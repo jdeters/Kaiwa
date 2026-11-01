@@ -96,3 +96,32 @@ Utterance fluency is measured the standard way (Segalowitz 2010; the pause-thres
 **Receptive metrics:** `reading_rate` (morae ÷ seconds from showing a text to you marking "done") and `listening_rate_threshold` (the fastest playback rate at which comprehension accuracy is at least `comprehension_gate`, 0.8). Item latency comes from R3 response events.
 
 Code: [server/fluency/metrics.py](server/fluency/metrics.py); word timestamps, VAD stretches and onset in [server/stt.py](server/stt.py).
+
+## R5: Scheduler (speed and consistency, not forgetting)
+
+Everything eligible is already recalled reliably (R1), so this scheduler doesn't model forgetting. It ranks items by how much faster and steadier they could become:
+
+- **The power law of practice** (Newell & Rosenbloom 1981): latency keeps falling with practice long after recall is reliable.
+- **Automaticity shows as stable timing** (Segalowitz & Segalowitz 1993): the coefficient of variation, CV = SD ÷ mean, falls as processing automatizes.
+
+For each item, from its last `latency_window` (10) correct, timed responses (R3):
+
+| Term | Formula | Default weight |
+|---|---|---|
+| slowness | `clamp(mean_lat / baseline − 1, 0, slowness_cap)`; baseline = your median mean latency for items of the same type (word / grammar) and task | `w_slow` 1.0, cap 2.0 |
+| variability | the item's CV with at least `cv_min_obs` (5) responses; otherwise the median CV of items of its type | `w_var` 1.0 |
+| staleness | `min(days since last response or exposure ÷ staleness_days, 1)`; never seen = 1 | `w_stale` 0.5, 7 days |
+| novelty | 1 if the item has no timed responses yet | `w_new` 1.5 |
+| error | while the item's latest response was wrong | `w_error` 1.0 |
+
+`priority = w_slow·slowness + w_var·variability + w_stale·staleness + w_new·novelty (+ w_error)`.
+
+An **automatized** item (at least 5 responses, mean latency at or below baseline, CV ≤ 0.2) has its priority multiplied by 0.25. It still appears in scenes, as background.
+
+Ties are ordered by item id, so the ranking is deterministic. Targets are then **sampled from the top of the queue**: the top `target_pool_factor` (3) × the number wanted, widened to every item tied at the pool's edge. Strictly taking the first few would pick alphabetical neighbours whenever many items tie, as they all do before any timed practice.
+
+Exposures (words and grammar in scenes and partner replies) count only toward staleness. Only timed responses count toward speed.
+
+This replaces the earlier interval scheduler, which scheduled by recall probability, a non-goal for fluency practice. Conversation targets and scene targets both come from here.
+
+Code: [server/fluency/scheduler.py](server/fluency/scheduler.py).
