@@ -97,6 +97,16 @@ CREATE TABLE IF NOT EXISTS gloss_events (      -- R3: a lookup = a validation bu
     token TEXT NOT NULL,
     timestamp REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS fluency_attempts (   -- R4: metrics of each spoken attempt
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    scene_id INTEGER,
+    task_type TEXT NOT NULL,       -- retell | exchange_turn | reading | listening
+    attempt INTEGER NOT NULL,      -- 1, 2, 3 for the retells of one scene
+    ts REAL NOT NULL,
+    transcript TEXT,
+    metrics TEXT NOT NULL          -- JSON from fluency/metrics.py
+);
 CREATE TABLE IF NOT EXISTS mistakes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER,
@@ -356,6 +366,26 @@ def fluency_events() -> list:
                                 None if r["correct"] is None else bool(r["correct"]), r["playback_rate"])
                for r in c.execute("SELECT * FROM response_events")]
     return exp + res
+
+
+def add_attempt(session_id: int, task_type: str, attempt: int, metrics: dict,
+                scene_id: int | None = None, transcript: str = "") -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO fluency_attempts (session_id, scene_id, task_type, attempt, ts, transcript, metrics)"
+                        " VALUES (?,?,?,?,?,?,?)", (session_id, scene_id, task_type, attempt, time.time(), transcript,
+                                                    json.dumps(metrics, ensure_ascii=False)))
+        return cur.lastrowid
+
+
+def attempts(session_id: int | None = None, task_type: str | None = None) -> list:
+    """Stored attempts with their metrics, oldest first; filtered by session and/or task."""
+    q, args = "SELECT * FROM fluency_attempts WHERE 1=1", []
+    if session_id is not None:
+        q, args = q + " AND session_id=?", args + [session_id]
+    if task_type is not None:
+        q, args = q + " AND task_type=?", args + [task_type]
+    with _conn() as c:
+        return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(q + " ORDER BY id", args)]
 
 
 def gloss_events(limit: int = 100) -> list:

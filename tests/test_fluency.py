@@ -421,3 +421,106 @@ def test_latency_stats_ignore_exposures_and_unusable_responses():
 def test_gloss_lookups_are_stored_as_bug_reports(temp_db):
     db.add_gloss(EV.GlossEvent(1, 5, "雑誌", NOW))
     assert [(g["token"], g["scene_id"]) for g in db.gloss_events()] == [("雑誌", 5)]
+
+
+# ---------------------------------------------------------------- R4 metrics
+
+from server.fluency import metrics as M                          # noqa: E402
+
+
+@pytest.mark.parametrize("reading,morae", [
+    ("キャ", 1), ("キッテ", 3), ("コーヒー", 4), ("シンブン", 4), ("トウキョウ", 4),   # the spec's five
+    ("ガッコウ", 4), ("シャシン", 3), ("チョット", 3), ("ニッポン", 4), ("ジュウ", 2),
+    ("キョウ", 2), ("ビール", 3), ("ラーメン", 4), ("ワタシ", 3), ("ヴァイオリン", 5),
+    ("きょう", 2), ("がっこう", 4), ("ン", 1), ("ッ", 1), ("3", 0),
+])
+def test_mora_counter(reading, morae):
+    assert M.count_morae(reading) == morae
+
+
+def test_text_morae_follow_pronunciation_not_spelling():
+    assert M.text_morae("今日は会社に行きました。") == 12      # キョウ ワ カイシャ ニ イキマシタ
+
+
+@pytest.mark.parametrize("text,k,boundary", [
+    ("行きましたが", -1, True),        # conjunctive が
+    ("待って", -1, True),              # て
+    ("高いですから", -1, True),        # から (because)
+    ("そうですね", -1, True),          # sentence-final ね
+    ("行きます", -1, True),            # ます
+    ("行きました", -1, True),          # ました
+    ("学生です", -1, True),            # です
+    ("今日は。", -1, True),            # punctuation
+    ("友達と", -1, False),             # case particle
+    ("本を", -1, False),
+    ("会社", -1, False),               # bare noun
+    ("えーと", -1, False),             # filler
+])
+def test_clause_boundary_heuristic(text, k, boundary):
+    toks = morph.tokenize(text)
+    assert M.is_clause_boundary(toks, len(toks) + k) is boundary
+
+
+FIXTURE_WORDS = [   # hand-timed; expected values worked out by hand in the comments
+    {"word": "今日は", "start": 0.00, "end": 0.50},      # キョウワ 3
+    {"word": "会社に", "start": 0.55, "end": 1.10},      # カイシャニ 4   (50 ms gap: not a pause)
+    {"word": "行きました。", "start": 1.10, "end": 1.90},  # イキマシタ 5
+    {"word": "えーと", "start": 2.40, "end": 2.80},      # エート 3, filler (500 ms pause, at a boundary)
+    {"word": "電車で", "start": 3.10, "end": 3.60},      # デンシャデ 4  (300 ms pause, mid-clause)
+    {"word": "行きます。", "start": 3.60, "end": 4.20},    # イキマス 4
+]
+
+
+def test_speaking_metrics_on_a_hand_verified_fixture():
+    m = M.speaking_metrics(FIXTURE_WORDS, CFG["pause_min_ms"])
+    assert m["morae"] == 23
+    assert m["speaking_time_s"] == 4.2
+    assert m["speech_rate"] == pytest.approx(23 / 4.2, abs=1e-3)            # 5.476
+    assert m["articulation_rate"] == pytest.approx(23 / 3.4, abs=1e-3)      # 6.765
+    assert m["silent_pause_count"] == 2
+    assert m["mean_pause_ms"] == 400.0
+    assert m["mid_clause_pause_ratio"] == 0.5
+    assert m["mean_length_of_run"] == pytest.approx(23 / 3, abs=1e-3)       # runs 12, 3, 8
+    assert m["filled_pause_count"] == 1 and m["filled_pauses_reliable"] is False
+
+
+def test_speaking_metrics_of_silence_and_fillers():
+    assert M.speaking_metrics([], 250)["speech_rate"] is None
+    words = [{"word": "あの人は", "start": 0.0, "end": 0.6}, {"word": "その", "start": 1.0, "end": 1.3},
+             {"word": "えっと", "start": 1.3, "end": 1.6}]
+    assert M.speaking_metrics(words, 250)["filled_pause_count"] == 2      # その, えっと; not あの人
+
+
+def test_receptive_metrics():
+    assert M.reading_rate("今日は会社に行きました。", 10.0, 14.0) == 3.0
+    trials = [(0.9, True), (0.9, True), (1.0, True), (1.0, False), (1.0, True), (1.1, False)]
+    assert M.listening_rate_threshold(trials, CFG["comprehension_gate"]) == 0.9   # 1.0 is 2/3 < 0.8
+    assert M.listening_rate_threshold([(1.0, False)], 0.8) is None
+
+
+def test_metrics_are_stored_per_attempt(temp_db):
+    for n, rate in enumerate([3.1, 3.4, 3.6], 1):
+        db.add_attempt(1, "retell", n, {"speech_rate": rate}, scene_id=5, transcript="…")
+    got = db.attempts(session_id=1, task_type="retell")
+    assert [(a["attempt"], a["metrics"]["speech_rate"]) for a in got] == [(1, 3.1), (2, 3.4), (3, 3.6)]
+
+
+def test_vad_refinement_recovers_real_pauses():
+    # Whisper's own timestamps from a synthesized recording (fixture): the true
+    # pause after 見ました。 ran 2.88→3.73 s, but Whisper stretched the word to
+    # 3.50 and started the next at 3.86 (a 360 ms gap). Silero VAD found the
+    # speech stretches below.
+    whisper = [("昨", 0.14, 0.68), ("日、", 0.68, 1.36), ("友", 1.64, 1.64), ("達", 1.64, 1.84),
+               ("と", 1.84, 2.02), ("映", 2.02, 2.2), ("画", 2.2, 2.32), ("を", 2.32, 2.42),
+               ("見", 2.42, 2.56), ("ました。", 2.56, 3.5), ("と", 3.86, 3.92), ("て", 3.92, 4.04),
+               ("も", 4.04, 4.16), ("面", 4.16, 4.36), ("白", 4.36, 4.54), ("かった", 4.54, 4.8),
+               ("です。", 4.8, 5.08)]
+    words = [{"word": w, "start": a, "end": b} for w, a, b in whisper]
+    vad = [(0.544, 0.896), (1.408, 2.944), (3.744, 5.088)]
+    refined = M.refine_with_vad(words, vad)
+    assert refined[0]["start"] == 0.544 and refined[-1]["end"] == 5.088       # speech, not silence
+    assert (refined[9]["end"], refined[10]["start"]) == (2.944, 3.744)        # the real pause
+    m = M.speaking_metrics(refined, CFG["pause_min_ms"])
+    assert m["silent_pause_count"] == 2 and m["mean_pause_ms"] == pytest.approx(656, abs=1)
+    assert m["mid_clause_pause_ratio"] == 0.0                                  # after 、 and 。
+    assert M.refine_with_vad(words, []) == words                               # no VAD: unchanged

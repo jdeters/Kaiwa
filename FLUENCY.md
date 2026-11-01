@@ -69,3 +69,30 @@ A word merely appearing in a scene says nothing about how fast you process it. O
 Latency runs from the end of the prompt (audio end or text display) to the start of your response (voice onset or first keypress). The scheduler (R5) reads latencies only through `latency_samples()`, which ignores exposures, glosses, wrong answers, unjudged answers, and responses that aren't tied to an item.
 
 Code: [server/fluency/events.py](server/fluency/events.py), storage in [server/db.py](server/db.py).
+
+## R4: Fluency measurement
+
+Utterance fluency is measured the standard way (Segalowitz 2010; the pause-threshold literature), from speech recognition plus kana readings.
+
+**Speaking metrics** for each spoken attempt (stored per attempt in `fluency_attempts`, so retells 1, 2 and 3 can be compared):
+
+| Metric | Meaning |
+|---|---|
+| `speech_rate` | morae ÷ total time, pauses included (morae per second) |
+| `articulation_rate` | morae ÷ time actually speaking (silent pauses excluded) |
+| `silent_pause_count`, `mean_pause_ms` | gaps between words of at least `pause_min_ms` (250 ms, the common threshold in the literature) |
+| `mid_clause_pause_ratio` | share of those pauses that fall *inside* a clause; hesitations rather than breathing points |
+| `mean_length_of_run` | mean morae spoken between two pauses |
+| `filled_pause_count` | えーと, えっと, あの, その, まあ, うーん. **Unreliable**: Whisper often drops fillers, so this undercounts. あの and その count only when no noun follows (あの人 is a demonstrative) |
+
+**Morae** come from each token's kana reading, so they follow pronunciation: every kana is one mora, except small ャュョァィゥェォヮ, which attach to the kana before them; ッ, ー and ン count one each (キャ = 1, キッテ = 3, コーヒー = 4).
+
+**Clause boundaries** are an approximation. A pause counts as *at* a boundary when it follows sentence-final punctuation or 、, a conjunctive particle (て/で, が, けど, から, ので, し), a sentence-final particle, or a sentence-final です／ます／だ form (ました, ません included). Anything else is mid-clause.
+
+**Timing accuracy.** Whisper's word timestamps drift by 100–200 ms. In a test recording, a real 850 ms pause came out as 360 ms, which matters with a 250 ms threshold. So word timings are snapped to Silero VAD speech stretches, split at every silence of at least `pause_min_ms`: the first word of a stretch starts where speech starts, the last ends where it stops. Pauses then match the measured silences; in the same recording, 850 ms was measured as 800 ms.
+
+**Voice onset** (for response latency) comes from **Silero VAD**: the start of the first speech in the recording. Known error: the VAD decides per 32 ms window, and a soft or breathy start can be caught one or two windows late. A measured onset was 18 ms late; expect roughly 30–100 ms in the worst case. A filler before the answer (えーと) counts as onset.
+
+**Receptive metrics:** `reading_rate` (morae ÷ seconds from showing a text to you marking "done") and `listening_rate_threshold` (the fastest playback rate at which comprehension accuracy is at least `comprehension_gate`, 0.8). Item latency comes from R3 response events.
+
+Code: [server/fluency/metrics.py](server/fluency/metrics.py); word timestamps, VAD stretches and onset in [server/stt.py](server/stt.py).

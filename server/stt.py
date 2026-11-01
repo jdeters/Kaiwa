@@ -72,6 +72,44 @@ def speech_end(wav_bytes: bytes) -> dict:
             "last_speech_end": ts[-1]["end"] / 16000 if ts else None}
 
 
+def speech_onset(wav_bytes: bytes) -> float | None:
+    """Seconds from the start of a recording to the first speech (voice onset,
+    for response latency, R4). Silero VAD on 16 kHz audio with speech_pad_ms=0.
+    Known error: VAD decides per 32 ms window, so onset is quantized to ~32 ms,
+    and a soft or breathy start can be detected one or two windows late (up to
+    ~60–100 ms). Fillers before the answer (えーと) count as onset."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    ts = get_speech_timestamps(_pcm16k(wav_bytes), VadOptions(speech_pad_ms=0))
+    return ts[0]["start"] / 16000 if ts else None
+
+
+def speech_segments(wav_bytes: bytes, min_silence_ms: int) -> list:
+    """[(start, end)] seconds of speech, split at every silence ≥ min_silence_ms
+    (Silero VAD, no padding): the reference for where pauses really are."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    ts = get_speech_timestamps(_pcm16k(wav_bytes),
+                               VadOptions(speech_pad_ms=0, min_silence_duration_ms=min_silence_ms))
+    return [(t["start"] / 16000, t["end"] / 16000) for t in ts]
+
+
+def transcribe_words(wav_bytes: bytes, language: str = "ja", context: str = "",
+                     pause_min_ms: int = 250) -> tuple[str, list]:
+    """Like transcribe(), plus word timestamps for fluency metrics (R4):
+    (text, [{"word", "start", "end"}]) in seconds from the start of the recording.
+    Whisper's word timestamps drift by 100–200 ms (a measured 850 ms pause came
+    out as 360 ms), so each word is snapped to the VAD speech stretch it falls in
+    (fluency.metrics.refine_with_vad): pauses then match the real silences."""
+    from .fluency.metrics import refine_with_vad
+    segments, _ = load().transcribe(
+        _pcm16k(wav_bytes), language=language, beam_size=5, vad_filter=True,
+        condition_on_previous_text=False, initial_prompt=context or None, word_timestamps=True)
+    words = [{"word": w.word, "start": float(w.start), "end": float(w.end)}
+             for s in segments for w in (s.words or [])]
+    words = refine_with_vad(words, speech_segments(wav_bytes, pause_min_ms))
+    text = re.sub(r"[\[(（【][^\])）】]*[\])）】]", "", "".join(w["word"] for w in words)).strip()
+    return text, words
+
+
 def transcribe(wav_bytes: bytes, language: str = "ja", context: str = "") -> str:
     """context: the conversation so far (the partner's last line). Passed as
     Whisper's prompt, it steers ambiguous sounds toward words that fit."""
