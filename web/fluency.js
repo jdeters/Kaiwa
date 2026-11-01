@@ -184,9 +184,19 @@ function fluWarmup(v) {
 
 /* the warm-up is over: every result in one table, then on to the scene */
 async function fluWarmupDone(ep) {
-  $("#flu-body").innerHTML = fluLoading("Checking your answers…");
-  await Promise.all(flu.pending);
+  flu.timers.forEach(clearInterval);       // the clock and plan polling belong to the drill screen
+  flu.timers = [];
+  const total = flu.pending.length;
+  const progress = () => {
+    const done = flu.results.length;
+    $("#flu-body").innerHTML = fluLoading(`Checking your answers… ${Math.min(done, total)} of ${total}`);
+  };
+  progress();
+  flu.timers.push(setInterval(progress, 500));
+  await Promise.allSettled(flu.pending);   // a failed request mustn't hold the screen
   if (ep !== flu.epoch) return;
+  flu.timers.forEach(clearInterval);
+  flu.timers = [];
   const rs = flu.results;
   const right = rs.filter(r => r.correct).length;
   const lat = rs.filter(r => r.correct).map(r => r.latency_ms).sort((a, b) => a - b);
