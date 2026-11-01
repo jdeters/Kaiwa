@@ -40,6 +40,7 @@ function show(view) {
   $(`#view-${view}`).classList.remove("hidden");
   $$(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   if (view !== "chat" && dict.listening) cancelDictation();   // never leave the mic on outside the chat
+  if (view !== "fluency" && typeof fluLeave === "function") fluLeave();
   if (view === "home") loadHome();
   if (view === "dict") $("#dict-search").focus();
   if (view === "progress") loadProgress();

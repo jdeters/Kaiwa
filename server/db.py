@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS fluency_attempts (   -- R4: metrics of each spoken at
     transcript TEXT,
     metrics TEXT NOT NULL          -- JSON from fluency/metrics.py
 );
+CREATE TABLE IF NOT EXISTS fluency_sessions (   -- R6: a session's plan and state machine
+    session_id INTEGER PRIMARY KEY,
+    plan TEXT NOT NULL,            -- JSON: targets, drills, scene, questions, exchange
+    state TEXT NOT NULL,           -- JSON: fluency/session.py SessionState
+    summary TEXT                   -- JSON, once finished: accuracy, playback rates
+);
 CREATE TABLE IF NOT EXISTS mistakes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER,
@@ -386,6 +392,40 @@ def attempts(session_id: int | None = None, task_type: str | None = None) -> lis
         q, args = q + " AND task_type=?", args + [task_type]
     with _conn() as c:
         return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(q + " ORDER BY id", args)]
+
+
+def create_fluency_session(session_id: int, plan: dict, state: dict):
+    with _conn() as c:
+        c.execute("INSERT INTO fluency_sessions (session_id, plan, state) VALUES (?,?,?)",
+                  (session_id, json.dumps(plan, ensure_ascii=False), json.dumps(state, ensure_ascii=False)))
+
+
+def get_fluency_session(session_id: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM fluency_sessions WHERE session_id=?", (session_id,)).fetchone()
+    if not r:
+        return None
+    return {"session_id": r["session_id"], "plan": json.loads(r["plan"]), "state": json.loads(r["state"]),
+            "summary": json.loads(r["summary"]) if r["summary"] else None}
+
+
+def update_fluency_session(session_id: int, plan: dict | None = None, state: dict | None = None,
+                           summary: dict | None = None):
+    sets = [(k, json.dumps(v, ensure_ascii=False)) for k, v in
+            (("plan", plan), ("state", state), ("summary", summary)) if v is not None]
+    if not sets:
+        return
+    with _conn() as c:
+        c.execute(f"UPDATE fluency_sessions SET {', '.join(k + '=?' for k, _ in sets)} WHERE session_id=?",
+                  [v for _, v in sets] + [session_id])
+
+
+def session_responses(session_id: int, task_type: str | None = None) -> list:
+    q, args = "SELECT * FROM response_events WHERE session_id=?", [session_id]
+    if task_type:
+        q, args = q + " AND task_type=?", args + [task_type]
+    with _conn() as c:
+        return [dict(r) for r in c.execute(q + " ORDER BY id", args)]
 
 
 def gloss_events(limit: int = 100) -> list:

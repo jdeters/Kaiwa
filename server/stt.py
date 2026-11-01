@@ -83,6 +83,19 @@ def speech_onset(wav_bytes: bytes) -> float | None:
     return ts[0]["start"] / 16000 if ts else None
 
 
+def clip(wav_bytes: bytes, seconds: float) -> bytes:
+    """The first `seconds` of a 16-bit PCM WAV: the hard time limit on a
+    recording (R6), enforced here as well as by the client stopping."""
+    with wave.open(io.BytesIO(wav_bytes)) as w:
+        params = w.getparams()
+        frames = w.readframes(min(w.getnframes(), int(seconds * w.getframerate())))
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(frames)
+    return out.getvalue()
+
+
 def speech_segments(wav_bytes: bytes, min_silence_ms: int) -> list:
     """[(start, end)] seconds of speech, split at every silence ≥ min_silence_ms
     (Silero VAD, no padding): the reference for where pauses really are."""

@@ -44,7 +44,15 @@ automatized_damping: 0.25
 target_pool_factor: 3
 
 # --- R6 session flow ---------------------------------------------------------
-retell_limits_s: [90, 60, 45]
+# A ~12-minute session: warm-up (2 min) → scene listening (~3) → comprehension
+# (~1) → retell ×3 (~4–5) → short exchange (2–3).
+warmup_s: 120                   # the warm-up drill ends at this time, or when its items run out
+warmup_words: 30                # word prompts available (~3–4 s each when answered quickly; grammar targets get one each too)
+drill_response_s: 5             # the longest a drill answer may take (recording stops)
+comprehension_questions: 3      # 2–3, each hinging on a target item
+retell_limits_s: [90, 60, 45]   # 4/3/2 retelling: shrinking hard limits; recording stops at each
+exchange_turns: 2               # role-play turns with a scene character
+exchange_answer_limit_s: 30     # the longest an exchange answer may take (recording stops)
 playback_rate_initial: 0.9
 playback_rate_step: 0.05
 playback_rate_min: 0.8

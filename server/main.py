@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
 from . import backup, db, dictionary, jp, llm, phone, prompts, scenarios, stt, tts
+from .fluency import api as fluency_api
 from .fluency import events as fluency_events
 from .learner import anki
 from .learner import service as learner
@@ -24,6 +25,7 @@ WEB = os.path.join(ROOT, "web")
 MODES = ("free_chat", "roleplay", "practice")   # voice is a mode of any chat, not a session type
 
 app = FastAPI(title="Kaiwa")
+app.include_router(fluency_api.router)
 db.init()
 backup.start_scheduler()
 threading.Thread(target=stt.warm, daemon=True).start()  # load whisper before the first utterance

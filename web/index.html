@@ -37,6 +37,12 @@
       </header>
       <div id="setup-banner" class="setup-banner hidden"></div>
 
+      <div class="mode-card fluency" id="card-fluency">
+        <svg class="icon mode-icon"><use href="/static/icons.svg#timer"/></svg>
+        <div><h3>Fluency session <small>~12 min</small></h3>
+        <p>Only what you already know, faster: a quick drill, a scene to listen to, questions, three timed retellings, and a short chat.</p></div>
+      </div>
+
       <div class="mode-cards">
         <div class="mode-card practice" id="card-practice">
           <svg class="icon mode-icon"><use href="/static/icons.svg#target"/></svg>
@@ -54,6 +60,20 @@
 
       <h2 class="sect"><svg class="icon sect-icon"><use href="/static/icons.svg#clapperboard"/></svg> Roleplay Scenarios</h2>
       <div id="scenario-cats"></div>
+    </section>
+
+    <!-- FLUENCY SESSION (R6) -->
+    <section id="view-fluency" class="view hidden">
+      <header class="chat-head">
+        <button id="flu-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
+        <div class="chat-title"><h2>Fluency session</h2><div id="flu-steps" class="flu-steps"></div></div>
+        <div class="chat-tools">
+          <button id="flu-skip" class="btn small">Skip this part</button>
+          <button id="flu-abort" class="btn danger small">End</button>
+        </div>
+      </header>
+      <div id="flu-notice"></div>
+      <div id="flu-body" class="flu-body"></div>
     </section>
 
     <!-- CHAT -->
@@ -245,5 +265,6 @@
 <script src="/static/qrcode.js"></script>
 <script src="/static/wanakana.min.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/fluency.js"></script>
 </body>
 </html>

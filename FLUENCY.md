@@ -125,3 +125,35 @@ Exposures (words and grammar in scenes and partner replies) count only toward st
 This replaces the earlier interval scheduler, which scheduled by recall probability, a non-goal for fluency practice. Conversation targets and scene targets both come from here.
 
 Code: [server/fluency/scheduler.py](server/fluency/scheduler.py).
+
+## R6: Session flow
+
+The **Fluency session** (top of Home) is about 12 minutes of timed work on known material. The techniques are the ones with fluency evidence: 4/3/2 retelling (Maurice 1983; Arevart & Nation 1991; de Jong & Perfetti 2011), task repetition (Bygate 2001), and gradually speeded listening.
+
+| # | Phase | Default | What happens |
+|---|---|---|---|
+| 1 | Warm-up drill | 2 min (`warmup_s`) | An English cue; you say the Japanese aloud. Latency to voice onset and right/wrong appear after each item. Words: the scene's targets, then the next by R5 priority (`warmup_words`, 30). Grammar targets get one drill each: an English sentence whose answer uses that grammar. |
+| 2 | Scene listening | ~3 min | The validated scene, played line by line through VOICEVOX at your playback rate. The text is hidden; a toggle shows it. |
+| 3 | Comprehension | ~1 min | `comprehension_questions` (3) questions, each hinging on one target item (logged with its `item_id`). Answer with a click or the 1–3 keys; latency to the first keypress. |
+| 4 | Retell ×3 | ~4–5 min | Retell the scene, three times, in `retell_limits_s` (90, 60, 45) seconds. Recording stops at the limit, in the browser and again on the server. After each: speech rate, mean length of run and silent pauses vs. the previous attempt. |
+| 5 | Exchange | 2–3 min | A scene character asks you a question; you answer aloud (up to `exchange_answer_limit_s`, 30 s); they reply. `exchange_turns` (2) turns. Every reply is validated like a scene line. |
+
+**Timing.** Recording starts the moment a prompt ends (text shown, audio finished), so voice onset in the recording is the latency (Silero VAD, see R4). The browser captures audio in ~21 ms blocks, which adds up to about that much error on top of the VAD's.
+
+**Recognition runs behind the drill.** Whisper takes a second or two, so the next prompt appears as soon as you stop speaking, and the previous item's result follows underneath.
+
+**The scene is written while you drill.** The session starts at once with the warm-up, which needs no LLM. The scene and its tasks (questions, grammar drills, exchange opener: one LLM call, validated piece by piece with the same repair loop as scenes) are generated in the background. Grammar drills join the queue when they're ready. Anything that still fails validation is dropped, never shown.
+
+**Playback-rate ladder.** You start at `playback_rate_initial` (0.9×). After a session where comprehension accuracy reaches `comprehension_gate` (0.8), the next is one `playback_rate_step` (0.05) faster, up to 1.3×. Below the gate, one step slower, down to 0.8×. The rate persists between sessions. It only moves on what was *heard*: if the scene had to be read, it stays.
+
+**Skip and end.** Any phase can be skipped, and the session ended, at any point. A skipped retell skips the remaining attempts.
+
+**When something fails, the session still finishes.** Each failure is logged with the session (`degraded`):
+
+| Fails | What happens instead |
+|---|---|
+| Voice engine (TTS) | The scene is shown as text. You read it and your reading rate is recorded. The ladder holds. |
+| Speech recognition (ASR) | Drills are self-checked: say it, press Space (latency to the keypress), see the answer, mark it. Retells run without metrics. The exchange is left out. |
+| LLM | Scene: a cached scene that still passes today's material. Questions: made mechanically ("which of these came up?", a target word vs. two eligible words the scene didn't use). Exchange: left out. Replies: a validated backchannel (そうですか。). No scene at all: the warm-up alone. |
+
+Code: [server/fluency/session.py](server/fluency/session.py) (state machine, ladder), [server/fluency/tasks.py](server/fluency/tasks.py) (questions, drills, replies), [server/fluency/service.py](server/fluency/service.py), [server/fluency/api.py](server/fluency/api.py), [web/fluency.js](web/fluency.js).

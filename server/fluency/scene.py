@@ -42,9 +42,7 @@ def select_targets(profile: Profile, cfg: dict, rng: random.Random | None = None
     rng = rng or random.Random()
     concepts = grammar.load_concepts()
     records = {w["lemma"]: w for w in profile.snapshot["words"]}
-    words = [w for w in profile.word_list() if _practicable(records.get(w, {}))]
-    gram = [g for g in sorted(profile.grammar)
-            if concepts.get(g, {}).get("enforced_by") != "vocabulary" and g != "copula.desu"]
+    words, gram = candidates(profile, concepts)
     stats = scheduler.item_stats(events, {**{w: "word" for w in words}, **{g: "grammar" for g in gram}}, cfg)
     out = []
     for item in scheduler.pick(words, stats, cfg["scene_target_words"], cfg, rng):
@@ -58,14 +56,26 @@ def select_targets(profile: Profile, cfg: dict, rng: random.Random | None = None
     return out
 
 
+def candidates(profile: Profile, concepts: dict) -> tuple[list, list]:
+    """(words, grammar points) that can be practice targets."""
+    records = {w["lemma"]: w for w in profile.snapshot["words"]}
+    words = [w for w in profile.word_list() if _practicable(records.get(w, {}))]
+    gram = [g for g in sorted(profile.grammar)
+            if concepts.get(g, {}).get("enforced_by") != "vocabulary" and g != "copula.desu"]
+    return words, gram
+
+
 _PHRASE_ENDINGS = ("です", "ます", "ません", "ました", "ませんでした", "でした")
 
 
 def _practicable(rec: dict) -> bool:
     """A word that can be a target: not a phrase or a polite verb form from the
     textbook (すみすです, かいます — the dictionary form かう is its own entry),
-    and not a fragment the deck marks as such ("the year...", "[I am] Smith.")."""
+    not a fragment the deck marks as such ("the year...", "[I am] Smith."), and
+    not an affix."""
     meaning = rec.get("meaning", "")
+    if meaning.lower().startswith(("suffix", "prefix")):     # 屋 "suffix for shop": not said alone
+        return False
     if rec.get("lemma", "").startswith("reading:"):
         if rec["reading"].endswith(_PHRASE_ENDINGS) or rec["reading"].startswith(("-", "ー", "～")):
             return False
@@ -93,6 +103,17 @@ def _kana_present(kana: str, toks: list) -> bool:
     return False
 
 
+def mentions(toks: list, target: dict, profile: Profile) -> bool:
+    """Do these tokens use the target item? Grammar by detection; a word by its
+    tracked id, or, for a kana-only entry, by its reading on token boundaries."""
+    if target["kind"] == "grammar":
+        return any(target["item"] in h.options for h in grammar.detect(toks))
+    if target["item"] in {w for *_, w in profile.word_spans(toks)}:
+        return True
+    kana = target["item"].removeprefix("reading:") if target["item"].startswith("reading:") else None
+    return bool(kana) and _kana_present(kana, toks)
+
+
 # ------------------------------------------------------------------ checking
 
 @dataclass
@@ -107,27 +128,15 @@ class Check:
 
 def check_scene(scene: dict, profile: Profile, targets: list, names: set, concepts: dict) -> Check:
     out = Check()
-    words, grammar_used, line_toks = set(), set(), []
+    line_toks = []
     for n, line in enumerate(scene.get("lines") or [], 1):
         text = line.get("japanese", "")
         r = validator.validate(text, profile, concepts, names=names)
         out.violations += [f"line {n} 「{text}」: {v}" for v in r.violations]
-        toks = morph.tokenize(text)
-        line_toks.append(toks)
-        words |= {w for *_, w in profile.word_spans(toks)}
-        for h in grammar.detect(toks):
-            grammar_used.update(h.options)
+        line_toks.append(morph.tokenize(text))
     if not scene.get("lines"):
         out.violations.append("the scene has no lines")
-
-    def present(t):
-        if t["kind"] == "grammar":
-            return t["item"] in grammar_used
-        if t["item"] in words:
-            return True
-        kana = t["item"].removeprefix("reading:") if t["item"].startswith("reading:") else None
-        return bool(kana) and any(_kana_present(kana, toks) for toks in line_toks)
-    out.missing = [t for t in targets if not present(t)]
+    out.missing = [t for t in targets if not any(mentions(toks, t, profile) for toks in line_toks)]
     return out
 
 
@@ -232,13 +241,17 @@ def generate_scene(draft, profile: Profile, targets: list, cfg: dict, *, setting
                              "missing": [t["item"] for t in check.missing]})
             messages += [{"role": "assistant", "content": json.dumps(scene, ensure_ascii=False)},
                          {"role": "user", "content": repair_request(check)}]
-    # every attempt failed: an earlier scene that still passes today's material
+    out = fallback_scene(profile, targets, cached, concepts)
+    _log(log, "scene", drafts, cfg["max_regenerations"], failures, out["status"] if out else "failed", out)
+    return out
+
+
+def fallback_scene(profile: Profile, targets: list, cached: list, concepts: dict) -> dict | None:
+    """Every attempt failed (or the LLM is unreachable): an earlier scene that
+    still passes today's material, or None."""
     for old in cached:
         if check_scene(old, profile, [], set(old.get("cast", [])), concepts).valid:
-            out = {**old, "status": "fallback", "missed": [t["item"] for t in targets]}
-            _log(log, "scene", drafts, cfg["max_regenerations"], failures, "fallback", out)
-            return out
-    _log(log, "scene", drafts, cfg["max_regenerations"], failures, "failed", None)
+            return {**old, "status": "fallback", "missed": [t["item"] for t in targets]}
     return None
 
 

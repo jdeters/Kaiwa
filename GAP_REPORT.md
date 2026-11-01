@@ -234,4 +234,5 @@ Sources: FSRS algorithm description (expertium.github.io/Algorithm.html); "Imple
 | R2 | `3b17419` | 75% first-pass validation measured on 8 live scenes |
 | R3 | `1af82b6` | Partner replies also log exposures (recency) |
 | R4 | `7fcf654` | Word timestamps snapped to VAD speech stretches (Whisper alone measured an 850 ms pause as 360 ms) |
-| R5 | (this commit) | C3 resolved: the interval scheduler is retired. New config key `target_pool_factor: 3` |
+| R5 | `0b9e5a3` | C3 resolved: the interval scheduler is retired. New config key `target_pool_factor: 3` |
+| R6 | (this commit) | New config keys for the phase lengths: `warmup_s` 120, `warmup_words` 30, `drill_response_s` 5, `comprehension_questions` 3, `exchange_turns` 2, `exchange_answer_limit_s` 30. Conversation modes still in place; retiring them is the next step, after you've tried this |
