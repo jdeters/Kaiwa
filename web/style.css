@@ -477,3 +477,8 @@ ruby rt { font-size: .55em; color: var(--accent); font-weight: 600; }
 .gg-node.gg-concept { justify-content: flex-start; text-align: left; padding: 3px 8px; margin: 2px 0; font-size: .8rem; }
 .gg-concept.on { font-weight: 700; }
 .gg-concept.changed { border-style: dashed; border-color: var(--amber); }
+
+/* non-blocking notices (e.g. Anki unreachable at session start) */
+.notice { display: flex; gap: 8px; align-items: center; margin: 0 auto 10px; max-width: 640px; padding: 8px 12px;
+  border-radius: 10px; background: var(--amber-soft); color: var(--ink); font-size: .85rem; }
+.notice .icon { width: 16px; height: 16px; color: var(--amber); flex-shrink: 0; }

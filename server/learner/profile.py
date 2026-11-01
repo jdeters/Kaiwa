@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+from datetime import date
 
 import yaml
 
@@ -26,11 +27,25 @@ _PAREN = re.compile(r"[（(]\s*([^)）]*)\s*[)）]")
 _PUNCT = re.compile(r"[\s。、！？!?.,・〜～「」…]")
 
 
+def config_lesson_dates(cfg: dict) -> dict:
+    """{textbook id: {lesson: completion date or None}}. `textbooks:` maps each
+    book to {lesson: "YYYY-MM-DD"}; a plain list of lessons (older configs) has
+    no dates."""
+    out = {}
+    for book, lessons in (cfg.get("textbooks") or {}).items():
+        if isinstance(lessons, dict):
+            out[book] = {int(n): (d if isinstance(d, date) else date.fromisoformat(str(d))) if d else None
+                         for n, d in lessons.items()}
+        else:
+            out[book] = {int(n): None for n in lessons or ()}
+    return out
+
+
 def config_textbooks(cfg: dict) -> dict:
     """{textbook id: [lessons studied]} for every book the learner uses. Older
     configs name one `textbook` with `lessons: [...]` or `lesson: N` (1–N)."""
     if cfg.get("textbooks") is not None:
-        return {book: sorted({int(n) for n in lessons or ()}) for book, lessons in cfg["textbooks"].items()}
+        return {book: sorted(dates) for book, dates in config_lesson_dates(cfg).items()}
     if not cfg.get("textbook"):
         return {}
     if cfg.get("lessons") is not None:
@@ -38,13 +53,20 @@ def config_textbooks(cfg: dict) -> dict:
     return {cfg["textbook"]: list(range(1, int(cfg.get("lesson", 0)) + 1))}
 
 
-def save_config_grammar(textbooks: dict, on=(), off=(), path: str = CONFIG_PATH):
+def save_config_grammar(textbooks: dict, on=(), off=(), path: str = CONFIG_PATH,
+                        today: date | None = None, dates: dict | None = None):
     """Write textbooks / grammar_on / grammar_off into learner.yaml in place,
-    keeping the file's comments; replaces older textbook/lesson(s) lines."""
-    load_config(path)  # creates it from the example if missing
+    keeping the file's comments; replaces older textbook/lesson(s) lines.
+    Lessons keep their completion dates; newly chosen ones are dated today
+    (or from `dates`, {book: {lesson: date}})."""
+    had = config_lesson_dates(load_config(path))  # creates it from the example if missing
+    today = today or date.today()
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    textbooks = {book: sorted({int(n) for n in lessons}) for book, lessons in textbooks.items()}
+    textbooks = {book: {str(n): ((dates or {}).get(book, {}).get(int(n)) or had.get(book, {}).get(int(n))
+                                 or today).isoformat()
+                        for n in sorted({int(n) for n in lessons})}
+                 for book, lessons in textbooks.items()}
     lines = [f"textbooks: {json.dumps(textbooks, ensure_ascii=False)}",
              f"grammar_on: {json.dumps(sorted(set(on)), ensure_ascii=False)}",
              f"grammar_off: {json.dumps(sorted(set(off)), ensure_ascii=False)}"]
@@ -148,15 +170,28 @@ def build(cfg: dict) -> dict:
     kanji_min = TIER_RANK[cfg.get("kanji_min_tier", "familiar")]
     phrases: dict = {}   # hiragana → record
     stats = {}
+    # What makes the current note's words fluency material (R1, server/fluency/
+    # eligibility.py): its Anki cards' scheduling state, or the textbook lesson
+    # that teaches it. Attached to every word and phrase the note produces.
+    evidence: dict = {"cards": [], "textbook_lessons": []}
+
+    def attach(rec):
+        have = {c["id"] for c in rec.get("cards", ())}
+        rec.setdefault("cards", []).extend(c for c in evidence["cards"] if c["id"] not in have)
+        lessons = rec.setdefault("textbook_lessons", [])
+        lessons.extend(bl for bl in evidence["textbook_lessons"] if bl not in lessons)
 
     def add_word(lemma, reading, meaning, tier, source, n):
         rec = words.get(lemma)
         if rec is None or TIER_RANK[tier] > TIER_RANK[rec["tier"]]:
             words[lemma] = {"lemma": lemma, "reading": reading, "meaning": meaning,
                             "tier": tier, "source": source,
-                            "lesson": n if rec is None else _min_lesson(rec["lesson"], n)}
+                            "lesson": n if rec is None else _min_lesson(rec["lesson"], n),
+                            "cards": (rec or {}).get("cards", []),
+                            "textbook_lessons": (rec or {}).get("textbook_lessons", [])}
         else:
             rec["lesson"] = _min_lesson(rec["lesson"], n)
+        attach(words[lemma])
 
     def add_reading(kana, meaning, tier, source, n, part=False):
         """part: not a word in its own right — a fragment of a kana-only entry
@@ -207,7 +242,8 @@ def build(cfg: dict) -> dict:
                 for t in content:
                     if len(t.lform) >= 2:
                         pieces.append((t.lform, meaning if len(content) == 1 else "", tier, source, n,
-                                       len(content) > 1, t.lform in spaced_words(text)))
+                                       len(content) > 1, t.lform in spaced_words(text),
+                                       {k: list(v) for k, v in evidence.items()}))
             # Every entry is also licensed whole by its kana: covers multi-word
             # entries (まってください) and compounds the tokenizer splits
             # differently in kanji (ふじさん vs 富士 + 山).
@@ -215,11 +251,16 @@ def build(cfg: dict) -> dict:
                 kana = _hira("".join(t.kana for t in toks))
                 phrases.setdefault(kana, {"text": variant, "kana": kana, "meaning": meaning,
                                           "source": source, "lesson": n})
+                attach(phrases[kana])
         if reading:  # the deck's own reading for the whole word (一つ → ひとつ)
             add_reading(_hira(reading), meaning, tier, source, n)
 
     for src in cfg["sources"]:
         cards = _source_cards(src, url)
+        leeches, reviewed = set(), {}
+        if src["include"] == "studied" and not src.get("file"):
+            leeches = anki.leech_cards(src["deck"], url)
+            reviewed = anki.last_reviews([c["cardId"] for c in cards if c["type"] != 0 and "cardId" in c], url)
         by_note: dict = {}
         for c in cards:
             by_note.setdefault(c["note"], []).append(c)
@@ -244,6 +285,12 @@ def build(cfg: dict) -> dict:
             text = anki.clean_field(fields[src["word_field"]]["value"])
             if not text:
                 continue
+            evidence["cards"] = [
+                {"id": c.get("cardId", c["note"]), "type": c["type"], "interval": c["interval"],
+                 "lapses": c.get("lapses", 0), "leech": c.get("cardId") in leeches,
+                 "last_review": reviewed.get(c.get("cardId")) or c.get("mod")}
+                for c in note_cards if c["type"] != 0] if src["include"] == "studied" else []
+            evidence["textbook_lessons"] = [[book, n]] if src["include"] == "lessons" else []
             reading = anki.clean_field(fields[src["reading_field"]]["value"]) if src.get("reading_field") else ""
             meaning = anki.clean_field(fields[src["meaning_field"]]["value"]) if src.get("meaning_field") else ""
             add_entry(text, reading, meaning, tier, src["deck"], n, src.get("kanji", False))
@@ -255,13 +302,15 @@ def build(cfg: dict) -> dict:
     # with its kanji (いく for 行く), or the textbook's own spacing marks it as a
     # word (spaced_words). Misparse leftovers (いしゃ, やく) are dropped.
     lemma_readings = {w["reading"] for k, w in words.items() if not k.startswith("reading:")}
-    for kana, meaning, tier, source, n, part, verb_form in pieces:
+    for kana, meaning, tier, source, n, part, verb_form, piece_evidence in pieces:
         if verb_form or kana in whole_kana or kana in lemma_readings:
+            evidence.update(piece_evidence)
             add_reading(kana, meaning, tier, source, n, part=part)
 
     return {
         "built_at": time.time(),
         "textbooks": selection,
+        "evidence": True,      # words and phrases carry cards / textbook_lessons (R1)
         "grammar": sorted(grammar.known_concepts(selection, cfg.get("grammar_on") or (),
                                                  cfg.get("grammar_off") or ())),
         "words": sorted(words.values(), key=lambda w: w["lemma"]),

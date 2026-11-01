@@ -41,6 +41,24 @@ def deck_cards(deck: str, url: str = DEFAULT_URL) -> list:
     return out
 
 
+def leech_cards(deck: str, url: str = DEFAULT_URL) -> set:
+    """Ids of the deck's leech-tagged cards (read-only)."""
+    return set(call("findCards", url, query=f'deck:"{deck}" tag:leech'))
+
+
+def last_reviews(card_ids: list, url: str = DEFAULT_URL) -> dict:
+    """{card id: time of its last review, epoch seconds} from the review log
+    (read-only). {} if this AnkiConnect version lacks getReviewsOfCards; callers
+    fall back to the card's modification time."""
+    if not card_ids:
+        return {}
+    try:
+        logs = call("getReviewsOfCards", url, cards=[str(c) for c in card_ids])
+    except AnkiError:
+        return {}
+    return {int(cid): max(r["id"] for r in revs) / 1000 for cid, revs in logs.items() if revs}
+
+
 _TAG = re.compile(r"<[^>]+>")
 _FURIGANA = re.compile(r"\s?([^\s\[\]]+)\[[^\]]*\]")  # Anki "漢字[かんじ]" → 漢字
 

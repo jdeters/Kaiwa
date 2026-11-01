@@ -12,8 +12,10 @@ import random
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 
+from ..fluency import config as fluency_config
+from ..fluency import eligibility
 from . import anki, display, generate, grammar, ime, morph, practice, production, validator
 from . import profile as profile_store
 from .profile import SNAPSHOT_PATH, Profile
@@ -22,7 +24,8 @@ OPENER = "(The scene begins. Say your first line.)"
 NO_PROFILE = "No learner profile yet — with Anki open, run: .venv/bin/python -m server.learner build"
 
 _lock = threading.Lock()
-_cache = {"mtime": None, "profile": None, "concepts": None, "ime": None}
+_cache = {"mtime": None, "profile": None, "concepts": None, "ime": None,
+          "eligible_key": None, "eligible": None, "eligible_report": None}
 
 
 def profile() -> Profile | None:
@@ -36,6 +39,49 @@ def profile() -> Profile | None:
             _cache.update(mtime=mtime, profile=Profile.load(), concepts=grammar.load_concepts(),
                           ime=None)
         return _cache["profile"]
+
+
+def eligible() -> Profile | None:
+    """The profile cut down to fluency material (R1, server/fluency/eligibility.py):
+    what generated Japanese may use. Recomputed when the snapshot, the lesson
+    choices or the day change; prepare_session() refreshes it at session start.
+    A snapshot built before R1 has no evidence to judge by: the whole profile
+    is used until the next import."""
+    p = profile()
+    if p is None:
+        return None
+    if not p.snapshot.get("evidence"):
+        _cache["eligible_report"] = {"stale": True}
+        return p
+    cfg = profile_store.load_config()
+    key = (_cache["mtime"], repr(cfg.get("textbooks")), repr(cfg.get("grammar_on")),
+           repr(cfg.get("grammar_off")), date.today())
+    with _lock:
+        if _cache["eligible_key"] != key:
+            snap, report = eligibility.eligible_snapshot(
+                p.snapshot, fluency_config.load(), profile_store.config_lesson_dates(cfg),
+                lambda lessons: grammar.known_concepts(lessons, cfg.get("grammar_on") or (),
+                                                       cfg.get("grammar_off") or ()))
+            _cache.update(eligible_key=key, eligible=Profile(snap), eligible_report=report)
+        return _cache["eligible"]
+
+
+def prepare_session() -> dict:
+    """At session start: refresh the profile from Anki (read-only) so eligibility
+    reflects today's reviews. If Anki isn't reachable, the last snapshot is used
+    and the session goes ahead with a warning. Returns {"warning", "eligible"}."""
+    warning = None
+    try:
+        profile_store.save(profile_store.build(profile_store.load_config()))
+    except anki.AnkiError:
+        warning = "Anki isn't reachable, so this session uses your last imported cards."
+    except Exception as e:   # a broken import must not block practice
+        warning = f"Couldn't refresh from Anki ({e}); using your last imported cards."
+    eligible()
+    report = _cache.get("eligible_report") or {}
+    if report.get("stale"):
+        warning = (warning + " " if warning else "") + "Update from Anki once to apply the fluency rules."
+    return {"warning": warning, "eligible": report}
 
 
 def status() -> dict:
@@ -221,7 +267,7 @@ def choose_targets(events: list, rng: random.Random | None = None,
                    n_grammar: int = N_GRAMMAR_TARGETS, n_words: int = N_WORD_TARGETS) -> list:
     """Practice targets for a new conversation: a few grammar points and words,
     picked by practice.pick from the learner's observation history."""
-    p = profile()
+    p = eligible()
     if p is None:
         return []
     concepts = _cache["concepts"]
@@ -348,7 +394,7 @@ Return JSON:
 - key_words: the Japanese words (dictionary form, from the vocabulary above) for the place,
   things and actions the conversation is about, e.g. ["本屋", "本", "買う"]
 - targets: the ids you chose, exactly as listed"""
-    p = profile()
+    p = eligible()
     system = [{"type": "text", "text": generate.partner_system_prompt(p, _cache["concepts"]),
                "cache_control": {"type": "ephemeral"}}]
     messages = [{"role": "user", "content": prompt}]
@@ -425,7 +471,7 @@ def reply(session: dict, db_messages: list, kaiwa_profile: dict, client, model: 
     said = {(k, i) for k, i, _ in session_obs}
     avoid = {t["item"] for t in session.get("targets") or []
              if t["kind"] == "word" and ("word", t["item"]) not in said}
-    partner = generate.Partner(profile(), scenario_for(session, kaiwa_profile), model=model,
+    partner = generate.Partner(eligible(), scenario_for(session, kaiwa_profile), model=model,
                                client=client, concepts=_cache["concepts"], avoid=avoid)
     partner.history = history(db_messages)
     t = partner.ai_turn()
@@ -521,4 +567,4 @@ def speaking(stat_rows: list, events: list) -> dict:
 
 
 def check(text: str) -> validator.Result:
-    return validator.validate(text, profile(), _cache["concepts"])
+    return validator.validate(text, eligible(), _cache["concepts"])

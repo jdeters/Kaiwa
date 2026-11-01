@@ -1,0 +1,201 @@
+"""Fluency-practice tests (FLUENCY.md), by requirement.
+
+Run: .venv/bin/python -m pytest tests/
+"""
+import os
+import re
+from datetime import date, timedelta
+
+import pytest
+
+from server.fluency import config as fluency_config
+from server.fluency import eligibility as E
+from server.learner import grammar
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG = fluency_config.load()
+NOW = 1_800_000_000.0                       # a fixed "now", epoch seconds
+DAY = E.DAY
+
+
+def card(**kw):
+    """A reviewed card at the threshold, reviewed just now; override any field."""
+    return {"id": 1, "type": E.REVIEW, "interval": 21, "lapses": 0, "leech": False,
+            "last_review": NOW, **kw}
+
+
+# ---------------------------------------------------------------- R1 config
+
+SPEC_KEYS = {   # §5 of the spec, plus word_min_retrievability (R1 threshold basis)
+    "word_min_stability_days": 21, "word_min_interval_days": 21, "word_max_lapses": 4,
+    "grammar_min_days_since_chapter": 14, "scene_target_words": 5, "scene_target_grammar": 2,
+    "max_repair_attempts": 3, "max_regenerations": 2, "pause_min_ms": 250, "comprehension_gate": 0.8,
+    "latency_window": 10, "cv_min_obs": 5, "slowness_cap": 2.0, "staleness_days": 7,
+    "w_slow": 1.0, "w_var": 1.0, "w_stale": 0.5, "w_new": 1.5, "w_error": 1.0,
+    "automatized_cv": 0.2, "automatized_damping": 0.25, "retell_limits_s": [90, 60, 45],
+    "playback_rate_initial": 0.9, "playback_rate_step": 0.05, "playback_rate_min": 0.8,
+    "playback_rate_max": 1.3, "setting_repeat_prob": 0.6, "max_corrections_per_turn": 1,
+    "word_min_retrievability": 0.9,
+}
+
+
+def test_config_has_every_spec_key_with_its_default():
+    for key, value in SPEC_KEYS.items():
+        assert CFG[key] == value, key
+
+
+def test_config_overrides_reject_unknown_keys(tmp_path):
+    (tmp_path / "fluency.yaml").write_text("word_max_lapses: 2\n", encoding="utf-8")
+    assert fluency_config.load(str(tmp_path / "fluency.yaml"))["word_max_lapses"] == 2
+    (tmp_path / "fluency.yaml").write_text("word_max_lapse: 2\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        fluency_config.load(str(tmp_path / "fluency.yaml"))
+
+
+# ---------------------------------------------------------------- R1 eligibility
+
+def test_retrievability_is_ninety_percent_at_stability():
+    assert E.retrievability(21, 21) == pytest.approx(0.9)
+    assert E.retrievability(0, 21) == 1.0
+    assert E.retrievability(60, 21) < 0.9 < E.retrievability(10, 21)
+
+
+def test_new_card_is_ineligible():
+    assert E.card_eligible(card(type=0), CFG, NOW) == (False, "not in review")
+
+
+def test_learning_and_relearning_cards_are_ineligible():
+    for t in (1, 3):
+        assert not E.card_eligible(card(type=t), CFG, NOW)[0]
+
+
+def test_card_below_threshold_is_ineligible():
+    assert E.card_eligible(card(interval=20), CFG, NOW) == (False, "interval below threshold")
+    assert E.card_eligible(card(stability=20.5), CFG, NOW) == (False, "stability below threshold")
+
+
+def test_leech_is_ineligible():
+    assert E.card_eligible(card(leech=True), CFG, NOW) == (False, "leech")
+    assert E.card_eligible(card(lapses=5), CFG, NOW) == (False, "too many lapses")
+    assert E.card_eligible(card(lapses=4), CFG, NOW)[0]
+
+
+def test_card_at_or_above_threshold_is_eligible():
+    assert E.card_eligible(card(), CFG, NOW) == (True, "eligible")
+    assert E.card_eligible(card(interval=200), CFG, NOW)[0]
+    assert E.card_eligible(card(interval=5, stability=30), CFG, NOW)[0]   # FSRS stability wins
+
+
+def test_overdue_card_whose_recall_has_decayed_is_ineligible():
+    # interval 21, last reviewed 60 days ago: R = (1 + 19/81·60/21)^-0.5 ≈ 0.77
+    assert E.card_eligible(card(last_review=NOW - 60 * DAY), CFG, NOW) == \
+        (False, "predicted recall now below threshold")
+    assert E.card_eligible(card(last_review=NOW - 20 * DAY), CFG, NOW)[0]
+
+
+def test_grammar_chapter_needs_fourteen_days():
+    today = date(2026, 11, 1)
+    assert not E.lesson_eligible(today - timedelta(days=13), today, CFG)
+    assert E.lesson_eligible(today - timedelta(days=14), today, CFG)
+    assert not E.lesson_eligible(None, today, CFG)              # no completion date
+
+
+def _snapshot():
+    return {
+        "words": [
+            {"lemma": "映画", "reading": "えいが", "cards": [card(id=1)]},
+            {"lemma": "財布", "reading": "さいふ", "cards": [card(id=2, interval=3)]},
+            {"lemma": "reading:あした", "reading": "あした", "textbook_lessons": [["jfbp-r4-kana", 6]]},
+            {"lemma": "reading:たのしい", "reading": "たのしい", "textbook_lessons": [["jfbp-r4-kana", 11]]},
+        ],
+        "phrases": [{"kana": "いってきます", "textbook_lessons": [["jfbp-r4-kana", 11]]}],
+        "grammar": ["verb.masu", "adj.past"],
+        "kana_spellings": {"あした": [["明日", True]], "たのしい": [["楽しい", True]]},
+        "evidence": True,
+    }
+
+
+def test_eligible_snapshot_keeps_only_well_known_material():
+    now = NOW
+    today = date.fromtimestamp(now)
+    dates = {"jfbp-r4-kana": {6: today - timedelta(days=30), 11: today - timedelta(days=4)}}
+    snap, report = E.eligible_snapshot(_snapshot(), CFG, dates,
+                                       lambda lessons: grammar.known_concepts(lessons), now)
+    assert [w["lemma"] for w in snap["words"]] == ["映画", "reading:あした"]
+    assert snap["phrases"] == []                                   # lesson 11: only 4 days ago
+    assert "verb.masu" in snap["grammar"] and "adj.past" not in snap["grammar"]   # lesson 6 yes, 11 no
+    assert set(snap["kana_spellings"]) == {"あした"}
+    assert report["lessons"] == {"jfbp-r4-kana": [6]}
+
+
+# ---------------------------------------------------------------- R1 integration
+
+def _core_deck(note, kanji, kana, meaning, **kw):
+    c = {"note": note, "cardId": 100 + note, "deckName": "Core 2000", "type": E.REVIEW,
+         "interval": 30, "lapses": 0, "mod": int(NOW),
+         "fields": {"W": {"value": kanji}, "R": {"value": kana}, "M": {"value": meaning}}}
+    c.update(kw)
+    return c
+
+
+CORE_CFG = {"textbooks": {"jfbp-r4-kana": {"6": "2026-09-01"}}, "sources": [
+    {"deck": "Core 2000", "word_field": "W", "reading_field": "R", "meaning_field": "M",
+     "include": "studied", "kanji": True}]}
+
+
+def test_build_with_mocked_ankiconnect_feeds_eligibility(mock_anki):
+    from server.learner import profile as P
+    mock_anki({"Core 2000": [
+        _core_deck(1, "映画", "えいが", "movie"),
+        _core_deck(2, "財布", "さいふ", "wallet", interval=4),               # too young
+        _core_deck(3, "鍵", "かぎ", "key"),                                  # a leech
+        _core_deck(4, "傘", "かさ", "umbrella", type=0, interval=0)]},       # new: not imported
+        leeches={103})
+    snap = P.build(CORE_CFG)
+    assert snap["evidence"] and {"映画", "財布", "鍵"} <= {w["lemma"] for w in snap["words"]}
+    eligible, _ = E.eligible_snapshot(snap, CFG, P.config_lesson_dates(CORE_CFG),
+                                      lambda lessons: grammar.known_concepts(lessons), NOW)
+    lemmas = {w["lemma"] for w in eligible["words"]}
+    assert "映画" in lemmas and "財布" not in lemmas and "鍵" not in lemmas
+
+
+def test_unreachable_anki_uses_last_snapshot_with_a_warning(mock_anki, monkeypatch):
+    from server.learner import profile as P, service
+    mock_anki(unreachable=True)
+    saved = []
+    monkeypatch.setattr(P, "save", lambda snap, path=None: saved.append(snap))
+    monkeypatch.setattr(P, "load_config", lambda path=None: CORE_CFG)
+    result = service.prepare_session()          # must not raise
+    assert "Anki isn't reachable" in result["warning"] and saved == []
+
+
+# ---------------------------------------------------------------- R1 read-only Anki
+
+WRITE_ACTIONS = ("answerCards", "addNote", "addNotes", "updateNoteFields", "updateNote", "addTags",
+                 "removeTags", "setEaseFactors", "setSpecificValueOfCard", "suspend", "unsuspend",
+                 "forgetCards", "relearnCards", "setDueDate", "changeDeck", "deleteNotes",
+                 "deleteDecks", "createDeck", "storeMediaFile", "importPackage", "guiAnswerCard")
+
+
+def test_no_ankiconnect_write_actions_anywhere():
+    used = set()
+    for folder in ("server", "web"):
+        for dirpath, _, files in os.walk(os.path.join(ROOT, folder)):
+            for name in files:
+                if name.endswith((".py", ".js")):
+                    with open(os.path.join(dirpath, name), encoding="utf-8") as f:
+                        used |= set(re.findall(r'call\(\s*"(\w+)"', f.read()))
+    assert used and not used & set(WRITE_ACTIONS), used
+    assert used <= {"findCards", "cardsInfo", "deckNames", "getReviewsOfCards", "version"}, used
+
+
+# ---------------------------------------------------------------- R1 lesson dates
+
+def test_lesson_dates_kept_and_new_lessons_dated_today(tmp_path):
+    from server.learner import profile as P
+    cfg = tmp_path / "learner.yaml"
+    cfg.write_text('textbooks: {"jfbp-r4-kana": {"1": "2026-10-10"}}\nsources: []\n', encoding="utf-8")
+    P.save_config_grammar({"jfbp-r4-kana": [1, 2]}, path=str(cfg), today=date(2026, 11, 1))
+    dates = P.config_lesson_dates(P.load_config(str(cfg)))["jfbp-r4-kana"]
+    assert dates == {1: date(2026, 10, 10), 2: date(2026, 11, 1)}
+    assert P.config_lesson_dates({"textbooks": {"b": [3]}}) == {"b": {3: None}}   # older list form

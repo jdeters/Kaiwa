@@ -200,8 +200,9 @@ async function startSession(mode, opts) {
   $("#chat-title").textContent = scen ? `${scen.title}` : "Free Chat 💬";
   $("#chat-sub").textContent = scen ? (scen.setting || scen.description || "") : "Talk about anything!";
   const grammar = res.grammar_targets || [];
-  $("#messages").innerHTML = scen && scen.intro ? sceneCard(scen, grammar)
-    : grammar.length ? `<div class="scene-card">${grammarTargetsHTML(grammar)}</div>` : "";
+  $("#messages").innerHTML = (res.warning ? `<div class="notice">${icon("info")} ${esc(res.warning)}</div>` : "") +
+    (scen && scen.intro ? sceneCard(scen, grammar)
+     : grammar.length ? `<div class="scene-card">${grammarTargetsHTML(grammar)}</div>` : "");
   show("chat");
   sendChat("");   // AI opens the conversation
 }

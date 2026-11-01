@@ -273,7 +273,7 @@ def test_misheard_exclusion_is_positional(profile):
     assert ("word", "映画") not in o and o[("word", "家")] == "independent"
 
 
-def test_build_drops_misparsed_pieces_of_kana_entries(monkeypatch):
+def test_build_drops_misparsed_pieces_of_kana_entries(mock_anki):
     from server.learner import anki, profile as P
     note = iter(range(1, 100))
 
@@ -285,7 +285,7 @@ def test_build_drops_misparsed_pieces_of_kana_entries(monkeypatch):
         "JFBP": [card({"K": k, "E": ""}, "JFBP::Lesson 3", typ=0)
                  for k in ("かいしゃ", "よやく", "いきます", "ひるごはん", "ひる", "ごはん")],
     }
-    monkeypatch.setattr(anki, "deck_cards", lambda deck, url=None: decks[deck])
+    mock_anki(decks)
     cfg = {"textbook": "jfbp-r4-kana", "lesson": 10, "sources": [
         {"deck": "Core", "word_field": "W", "reading_field": "R", "meaning_field": "M",
          "include": "studied", "kanji": True},
@@ -359,7 +359,7 @@ def test_spaced_words_trusts_the_textbook_spacing():
     assert spaced_words("かいしゃ") == set() and spaced_words("よやく") == set()   # misparses
 
 
-def test_split_compounds_are_one_tracked_word(monkeypatch):
+def test_split_compounds_are_one_tracked_word(mock_anki):
     from server.learner import anki, production, profile as P
     note = iter(range(1, 100))
 
@@ -367,7 +367,7 @@ def test_split_compounds_are_one_tracked_word(monkeypatch):
         return {"note": next(note), "fields": {"W": {"value": w}, "R": {"value": r}, "M": {"value": m}},
                 "type": 2, "interval": 30, "deckName": "Core"}
     decks = {"Core": [card("土曜日", "どようび", "Saturday"), card("友達", "ともだち", "friend")]}
-    monkeypatch.setattr(anki, "deck_cards", lambda deck, url=None: decks[deck])
+    mock_anki(decks)
     cfg = {"textbook": "jfbp-r4-kana", "lesson": 10, "sources": [
         {"deck": "Core", "word_field": "W", "reading_field": "R", "meaning_field": "M",
          "include": "studied", "kanji": True}]}

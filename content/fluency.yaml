@@ -1,0 +1,53 @@
+# Fluency-practice settings: every threshold and constant lives here.
+# These are tunable starting points, not research-derived constants, except
+# where a note says otherwise. Override any of them in data/fluency.yaml
+# (same keys; data/ is never committed).
+
+# --- R1 eligibility: only well-known material --------------------------------
+# A word is fluency material once its memory is consolidated and recall is
+# near-certain now. FSRS defines stability S as the days until predicted recall
+# falls to 90%; recall now is R(t, S) = (1 + 19/81 · t/S)^-0.5 (FSRS-4.5/5).
+# AnkiConnect doesn't expose FSRS stability, so the card's current interval
+# stands in for S: Anki schedules it to the ~90%-recall point (FSRS at desired
+# retention 0.9 sets interval = S; SM-2 targets about the same).
+word_min_stability_days: 21     # ≥ 3 weeks at ≥ 90% recall: consolidated (Anki's "mature" convention)
+word_min_interval_days: 21      # the interval fallback for the above
+word_min_retrievability: 0.9    # predicted recall right now (an overdue card can fall below it)
+word_max_lapses: 4              # repeated forgetting = unstable; leech-tagged cards are excluded
+grammar_min_days_since_chapter: 14   # also applied to textbook chapter vocabulary
+
+# --- R2 scene generation -----------------------------------------------------
+scene_target_words: 5
+scene_target_grammar: 2
+max_repair_attempts: 3
+max_regenerations: 2
+
+# --- R4 fluency measurement --------------------------------------------------
+pause_min_ms: 250               # the common silent-pause threshold in the fluency literature
+comprehension_gate: 0.8
+
+# --- R5 scheduler ------------------------------------------------------------
+latency_window: 10
+cv_min_obs: 5
+slowness_cap: 2.0
+staleness_days: 7
+w_slow: 1.0
+w_var: 1.0
+w_stale: 0.5
+w_new: 1.5
+w_error: 1.0
+automatized_cv: 0.2
+automatized_damping: 0.25
+
+# --- R6 session flow ---------------------------------------------------------
+retell_limits_s: [90, 60, 45]
+playback_rate_initial: 0.9
+playback_rate_step: 0.05
+playback_rate_min: 0.8
+playback_rate_max: 1.3
+
+# --- R7 cast and settings ----------------------------------------------------
+setting_repeat_prob: 0.6
+
+# --- R8 feedback -------------------------------------------------------------
+max_corrections_per_turn: 1

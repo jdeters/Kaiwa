@@ -178,6 +178,8 @@ def create_session(body: dict = Body(...)):   # sync: practice scenes call Claud
                 "setting": c.get("setting", ""), "kind": "roleplay",
             }
             sid_key = "custom"
+    # R1: eligibility is recomputed from a fresh Anki read at every session start
+    material = learner.prepare_session() if learner.profile() else {"warning": None}
     targets = []
     if learner.profile():
         pool = mode == "practice"   # a scene picks 2–3 from a bigger pool that fit together
@@ -204,7 +206,7 @@ def create_session(body: dict = Body(...)):   # sync: practice scenes call Claud
                         "example": learner.show(t.get("example", ""))}
                        for t in targets if t["kind"] == "grammar"]
     return {"session_id": session_id, "scenario": scen, "mode": mode,
-            "grammar_targets": grammar_targets}
+            "grammar_targets": grammar_targets, "warning": material["warning"]}
 
 
 @app.get("/api/sessions/{sid}/messages")
