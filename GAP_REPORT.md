@@ -219,3 +219,9 @@ A word is eligible when:
 **Without FSRS stability** (SM-2 scheduling), the card's current interval stands in for S. SM-2 sets intervals to target roughly 90% recall at the due date, so the interval approximates stability under the same definition.
 
 Sources: FSRS algorithm description (expertium.github.io/Algorithm.html); "Implementing FSRS in 100 Lines" (borretti.me).
+
+**Verified against your Anki (2026-11-01).** These answer open question 1:
+- AnkiConnect version 6. `cardsInfo` returns no FSRS stability, so the interval fallback is used.
+- `getReviewsOfCards` works, giving exact last-review times.
+- The deck's desired retention is 0.9, so interval = S.
+- First eligible import: 188 Core 2000 words (196 under 21 days, 30 overdue, 14 with too many lapses, 6 leeches, 10 in learning) and 709 of 914 words overall. Grammar: 40 of 43 points (lesson 11 held back until 2026-11-11). The session-start import takes about 5 seconds.
