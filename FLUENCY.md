@@ -55,3 +55,17 @@ Every grammar point in [concepts.yaml](content/grammar/concepts.yaml) has a `pat
 **Measured** (Sonnet, 8 scenes, 2026-11-01): first-pass validation 75%, 1.75 drafts per scene, no missed targets, no fallbacks. Before the spelling and target-matching fixes, the figures were 50%, 4.9 drafts and 88% missed targets.
 
 Code: [server/fluency/scene.py](server/fluency/scene.py), [server/learner/validator.py](server/learner/validator.py), [server/learner/grammar.py](server/learner/grammar.py).
+
+## R3: Events (exposure vs. response)
+
+A word merely appearing in a scene says nothing about how fast you process it. Only a timed response does. Mixing the two would corrupt the scheduler, so they're separate event types, each in its own table in the existing SQLite database (`data/kaiwa.db`; tables are created on startup, so older databases upgrade in place).
+
+| Event | When | Used for |
+|---|---|---|
+| `ExposureEvent` (session, scene, item, time) | Every eligible word and grammar point in a scene you're shown | Only the scheduler's recency term ("days since you last met it") |
+| `ResponseEvent` (session, item or none, task type, prompt end, response onset, latency, correct, playback rate) | You responded to a prompt, timed: `warmup_drill`, `comprehension_q`, `retell` or `exchange_turn` | Latency statistics, but only when the response hinges on one item (`item_id` set) and was correct |
+| `GlossEvent` (session, scene, token, time) | You looked a word up during practice | A **validation bug report**: something unfamiliar got past R2. Listed by `python -m server.fluency stats`; never learning data |
+
+Latency runs from the end of the prompt (audio end or text display) to the start of your response (voice onset or first keypress). The scheduler (R5) reads latencies only through `latency_samples()`, which ignores exposures, glosses, wrong answers, unjudged answers, and responses that aren't tied to an item.
+
+Code: [server/fluency/events.py](server/fluency/events.py), storage in [server/db.py](server/db.py).

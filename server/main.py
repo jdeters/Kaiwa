@@ -6,6 +6,7 @@ TTS: VOICEVOX / AivisSpeech / macOS say.
 import json
 import os
 import threading
+import time
 from datetime import date
 
 from fastapi import Body, FastAPI, File, Form, Request, UploadFile
@@ -14,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
 from . import backup, db, dictionary, jp, llm, phone, prompts, scenarios, stt, tts
+from .fluency import events as fluency_events
 from .learner import anki
 from .learner import service as learner
 
@@ -392,6 +394,9 @@ _POS_LABELS = {
 def word(body: dict = Body(...)):
     w = body.get("word", "").strip()
     sentence = body.get("sentence", "")
+    if body.get("session_id") and w:
+        # a lookup during practice means a word slipped past validation (R3): a bug report
+        db.add_gloss(fluency_events.GlossEvent(int(body["session_id"]), body.get("scene_id"), w, time.time()))
     info = jp.word_info(w)
 
     # 1) JMdict: instant + accurate. Try surface form, then dictionary form.

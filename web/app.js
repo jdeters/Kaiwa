@@ -530,7 +530,7 @@ async function wordPopup(e, word, sentence) {
   const y = Math.min(e.clientY + 12, window.innerHeight - 260);
   inner.style.left = x + "px"; inner.style.top = y + "px";
   inner.innerHTML = `<span class="w">${esc(word)}</span><div class="loading">looking up…</div>`;
-  const info = await api.post("/api/word", { word, sentence });
+  const info = await api.post("/api/word", { word, sentence, session_id: state.session?.session_id });
   inner.innerHTML = `
     <span class="w">${esc(word)}</span><span class="r">${esc(info.reading || "")}</span>
     <div class="rom">${esc(info.romaji || "")}</div>

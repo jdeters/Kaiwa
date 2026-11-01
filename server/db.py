@@ -70,6 +70,33 @@ CREATE TABLE IF NOT EXISTS generation_log (  -- every generation attempt's outco
     failures TEXT,             -- JSON: the reasons drafts were rejected
     scene_id INTEGER
 );
+CREATE TABLE IF NOT EXISTS exposure_events (   -- R3: an item appeared in a presented scene
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    scene_id INTEGER,
+    item_id TEXT NOT NULL,
+    timestamp REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS exposure_item ON exposure_events(item_id);
+CREATE TABLE IF NOT EXISTS response_events (   -- R3: a timed response
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    item_id TEXT,                  -- set only when the response hinges on one item
+    task_type TEXT NOT NULL,       -- warmup_drill | comprehension_q | retell | exchange_turn
+    prompt_end_ts REAL NOT NULL,
+    response_onset_ts REAL NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    correct INTEGER,               -- 1 / 0 / NULL (not judged)
+    playback_rate REAL
+);
+CREATE INDEX IF NOT EXISTS response_item ON response_events(item_id);
+CREATE TABLE IF NOT EXISTS gloss_events (      -- R3: a lookup = a validation bug report, not learning data
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER,
+    scene_id INTEGER,
+    token TEXT NOT NULL,
+    timestamp REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS mistakes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER,
@@ -292,6 +319,48 @@ def cached_scenes(limit: int = 20) -> list:
     """The most recent validated scenes, newest first: the fallback when generation fails."""
     with _conn() as c:
         return [_scene(r) for r in c.execute("SELECT * FROM scenes ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+# ------------------------------------------------------------------ events (fluency, R3)
+
+def add_exposures(events: list):
+    with _conn() as c:
+        c.executemany("INSERT INTO exposure_events (session_id, scene_id, item_id, timestamp) VALUES (?,?,?,?)",
+                      [(e.session_id, e.scene_id, e.item_id, e.timestamp) for e in events])
+
+
+def add_response(e) -> int:
+    with _conn() as c:
+        cur = c.execute(
+            "INSERT INTO response_events (session_id, item_id, task_type, prompt_end_ts, response_onset_ts,"
+            " latency_ms, correct, playback_rate) VALUES (?,?,?,?,?,?,?,?)",
+            (e.session_id, e.item_id, e.task_type, e.prompt_end_ts, e.response_onset_ts, e.latency_ms,
+             None if e.correct is None else int(e.correct), e.playback_rate))
+        return cur.lastrowid
+
+
+def add_gloss(e):
+    with _conn() as c:
+        c.execute("INSERT INTO gloss_events (session_id, scene_id, token, timestamp) VALUES (?,?,?,?)",
+                  (e.session_id, e.scene_id, e.token, e.timestamp))
+
+
+def fluency_events() -> list:
+    """Every exposure and response event, as events.ExposureEvent / ResponseEvent."""
+    from .fluency import events as ev
+    with _conn() as c:
+        exp = [ev.ExposureEvent(r["session_id"], r["scene_id"], r["item_id"], r["timestamp"])
+               for r in c.execute("SELECT * FROM exposure_events")]
+        res = [ev.ResponseEvent(r["session_id"], r["item_id"], r["task_type"], r["prompt_end_ts"],
+                                r["response_onset_ts"], r["latency_ms"],
+                                None if r["correct"] is None else bool(r["correct"]), r["playback_rate"])
+               for r in c.execute("SELECT * FROM response_events")]
+    return exp + res
+
+
+def gloss_events(limit: int = 100) -> list:
+    with _conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM gloss_events ORDER BY id DESC LIMIT ?", (limit,))]
 
 
 def log_generation(entry: dict):

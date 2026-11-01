@@ -30,6 +30,9 @@ def main():
                 for line in sc["lines"]:
                     print(f"  {line['speaker']}: {line['japanese']}")
     print("\n" + json.dumps(db.generation_stats("scene"), indent=1))
+    glosses = db.gloss_events()
+    print(f"gloss lookups during practice (validation bug reports): {len(glosses)}"
+          + "".join(f"\n  「{g['token']}」 session {g['session_id']}" for g in glosses[:10]))
 
 
 if __name__ == "__main__":

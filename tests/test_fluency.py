@@ -348,3 +348,76 @@ def test_first_draft_passing_is_first_pass():
     out, logs = _run(draft)
     assert out["status"] == "ok" and out["targets"] == ["映画"] and len(calls) == 1
     assert logs[0]["first_pass"] and logs[0]["drafts"] == 1
+
+
+# ---------------------------------------------------------------- R3 events
+
+import sqlite3                                                   # noqa: E402
+
+from server import db                                            # noqa: E402
+from server.fluency import events as EV                          # noqa: E402
+
+
+@pytest.fixture
+def temp_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "kaiwa.db"))
+    db.init()
+    return tmp_path / "kaiwa.db"
+
+
+def _tables(path) -> set:
+    with sqlite3.connect(path) as c:
+        return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+def test_schema_migration_adds_event_tables_to_an_old_database(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    with sqlite3.connect(path) as c:      # a database from before R3
+        c.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, mode TEXT, scenario_id TEXT, scenario TEXT,"
+                  " started_at REAL, ended_at REAL, summary TEXT)")
+        c.execute("INSERT INTO sessions (mode, started_at) VALUES ('free_chat', 1)")
+    monkeypatch.setattr(db, "DB_PATH", str(path))
+    db.init()
+    assert {"exposure_events", "response_events", "gloss_events"} <= _tables(path)
+    with sqlite3.connect(path) as c:
+        assert c.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1     # data kept
+
+
+def test_presenting_a_scene_creates_exposures_and_zero_responses(temp_db):
+    events = EV.present_scene(1, {**GOOD, "id": 5}, _scene_profile(), db.add_exposures, now=NOW)
+    stored = db.fluency_events()
+    assert stored and all(isinstance(e, EV.ExposureEvent) for e in stored)
+    assert not [e for e in stored if isinstance(e, EV.ResponseEvent)]
+    items = {e.item_id for e in stored}
+    assert {"映画", "友達", "verb.mashita", "particle.to.with"} <= items      # words and grammar
+    assert all(e.scene_id == 5 and e.timestamp == NOW for e in events)
+
+
+def test_response_event_latency_and_task_type(temp_db):
+    r = EV.response(1, "warmup_drill", prompt_end_ts=100.0, response_onset_ts=100.85,
+                    item_id="映画", correct=True, playback_rate=0.9)
+    assert r.latency_ms == 850
+    db.add_response(r)
+    assert db.fluency_events() == [r]
+    with pytest.raises(ValueError):
+        EV.response(1, "flashcard", 0.0, 1.0)
+
+
+def test_latency_stats_ignore_exposures_and_unusable_responses():
+    events = [
+        EV.ExposureEvent(1, 5, "映画", 50.0),
+        EV.response(1, "warmup_drill", 100.0, 100.9, item_id="映画", correct=True),
+        EV.response(1, "warmup_drill", 200.0, 200.7, item_id="映画", correct=True),
+        EV.response(1, "warmup_drill", 300.0, 303.0, item_id="映画", correct=False),   # wrong: no latency
+        EV.response(1, "retell", 400.0, 401.0),                                        # no item
+        EV.response(1, "comprehension_q", 500.0, 501.2, item_id="本", correct=None),   # not judged
+    ]
+    assert EV.latency_samples(events, window=10) == {"映画": [900, 700]}
+    assert EV.latency_samples(events, window=1) == {"映画": [700]}
+    seen = EV.last_seen(events + [EV.ExposureEvent(2, 6, "本", 900.0)])
+    assert seen["映画"] == 303.0 and seen["本"] == 900.0      # exposures count for recency only
+
+
+def test_gloss_lookups_are_stored_as_bug_reports(temp_db):
+    db.add_gloss(EV.GlossEvent(1, 5, "雑誌", NOW))
+    assert [(g["token"], g["scene_id"]) for g in db.gloss_events()] == [("雑誌", 5)]
