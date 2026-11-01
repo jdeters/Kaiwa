@@ -852,7 +852,7 @@ def test_fallback_questions_hinge_on_a_word_the_scene_used():
     qs = TK.fallback_questions(GOOD, _task_profile(), [T_GRAM, T_WORD], 3, [], rnd.Random(1))
     assert len(qs) == 1 and qs[0]["item"] == "映画"
     q = qs[0]
-    assert q["options"][q["answer"]] == "映画（えいが）" and len(set(q["options"])) == 3
+    assert q["options"][q["answer"]] == "映画" and len(set(q["options"])) == 3
     in_scene = {"友達", "映画", "見る", "本", "読む", "昨日"}
     assert not any(o.split("（")[0] in in_scene for i, o in enumerate(q["options"]) if i != q["answer"])
     assert TK.fallback_questions(GOOD, _scene_profile(), [T_WORD], 3, [], rnd.Random(1)) == []   # too few distractors
@@ -928,7 +928,10 @@ def flu(temp_db, monkeypatch):
 def test_a_whole_session_runs_and_moves_the_ladder(flu):
     v = flu["start"]()
     sid, plan = v["session_id"], v["plan"]
-    assert v["state"]["phase"] == "warmup" and plan["ready"] and plan["scene"]["lines"] == GOOD["lines"]
+    assert v["state"]["phase"] == "warmup" and plan["ready"]
+    assert [l["japanese"] for l in plan["scene"]["lines"]] == [l["japanese"] for l in GOOD["lines"]]
+    assert plan["scene"]["lines"][0]["tokens"][0]["ruby"] == [{"t": "昨日", "r": "きのう"}]   # furigana
+    assert all(q["option_tokens"] for q in plan["questions"]) and plan["exchange"]["tokens"]
     assert all("answer" not in q for q in plan["questions"])          # no answers sent ahead
     assert plan["voices"] == {"A": "vv:8", "B": "vv:2"}
     kinds = [d["kind"] for d in plan["drills"]]
@@ -936,7 +939,7 @@ def test_a_whole_session_runs_and_moves_the_ladder(flu):
 
     i = next(k for k, d in enumerate(plan["drills"]) if d["item"] == "映画")
     r = SV.drill(sid, i, 100.0, _wav(2))
-    assert r["correct"] and r["latency_ms"] == 600 and r["answer"] == "映画（えいが）"
+    assert r["correct"] and r["latency_ms"] == 600 and r["answer"] == "映画" and r["answer_tokens"]
     v = SV.act(sid, "complete")                                       # → listening
     assert SV.present(sid)["exposures"] > 0 and SV.present(sid)["exposures"] == 0   # once
     v = SV.act(sid, "complete")                                       # → comprehension

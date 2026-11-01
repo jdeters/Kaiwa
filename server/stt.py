@@ -96,6 +96,20 @@ def clip(wav_bytes: bytes, seconds: float) -> bytes:
     return out.getvalue()
 
 
+def audio_check(wav_bytes: bytes) -> dict:
+    """What a recording holds: length, peak and RMS level (dBFS) and seconds of
+    speech by Silero VAD. Tells a silent or too-quiet microphone apart from
+    an answer recognition got wrong."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+    audio = _pcm16k(wav_bytes)
+    if not len(audio):
+        return {"duration_s": 0.0, "peak_db": None, "rms_db": None, "speech_s": 0.0}
+    db = lambda x: round(20 * float(np.log10(max(x, 1e-9))), 1)
+    speech = sum(t["end"] - t["start"] for t in get_speech_timestamps(audio, VadOptions(speech_pad_ms=0)))
+    return {"duration_s": round(len(audio) / 16000, 2), "peak_db": db(np.abs(audio).max()),
+            "rms_db": db(float(np.sqrt(np.mean(audio ** 2)))), "speech_s": round(speech / 16000, 2)}
+
+
 def speech_segments(wav_bytes: bytes, min_silence_ms: int) -> list:
     """[(start, end)] seconds of speech, split at every silence ≥ min_silence_ms
     (Silero VAD, no padding): the reference for where pauses really are."""

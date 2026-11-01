@@ -133,12 +133,16 @@ The **Fluency session** (top of Home) is about 12 minutes of timed work on known
 | # | Phase | Default | What happens |
 |---|---|---|---|
 | 1 | Warm-up drill | 2 min (`warmup_s`) | An English cue; you say the Japanese aloud. Latency to voice onset and right/wrong appear after each item. Words: the scene's targets, then the next by R5 priority (`warmup_words`, 30). Grammar targets get one drill each: an English sentence whose answer uses that grammar. |
-| 2 | Scene listening | ~3 min | The validated scene, played line by line through VOICEVOX at your playback rate. The text is hidden; a toggle shows it. |
+| 2 | Scene listening | ~3 min | The validated scene, played line by line through VOICEVOX at your playback rate. The text is shown, with furigana (`scene_text_shown`; a toggle hides it). The spec hid it by default; changed at your request. |
 | 3 | Comprehension | ~1 min | `comprehension_questions` (3) questions, each hinging on one target item (logged with its `item_id`). Answer with a click or the 1–3 keys; latency to the first keypress. |
 | 4 | Retell ×3 | ~4–5 min | Retell the scene, three times, in `retell_limits_s` (90, 60, 45) seconds. Recording stops at the limit, in the browser and again on the server. After each: speech rate, mean length of run and silent pauses vs. the previous attempt. |
 | 5 | Exchange | 2–3 min | A scene character asks you a question; you answer aloud (up to `exchange_answer_limit_s`, 30 s); they reply. `exchange_turns` (2) turns. Every reply is validated like a scene line. |
 
-**Timing.** Recording starts the moment a prompt ends (text shown, audio finished), so voice onset in the recording is the latency (Silero VAD, see R4). The browser captures audio in ~21 ms blocks, which adds up to about that much error on top of the VAD's.
+**Timing.** Recording starts the moment a prompt ends (text shown, audio finished), so voice onset in the recording is the latency (Silero VAD, see R4). The browser delivers audio in blocks (~85 ms); the recording's true start is worked out from when the first block arrives, so the block size doesn't add to the latency.
+
+**Furigana** come with every Japanese string (scene, questions, answers, the character's lines), as in the chat; the ふりがな toggle in the header hides them.
+
+**Is it hearing you?** A meter in the header shows the mic level, red while recording. Every recording is checked for length, peak level and seconds of speech (Silero VAD). A recording with no speech says so ("No speech in that recording, peak −52 dB") instead of marking the answer wrong. Drill results name what was recognized: "motorbike — you said 「車」 ✗ 1.41 s · バイク".
 
 **Recognition runs behind the drill.** Whisper takes a second or two, so the next prompt appears as soon as you stop speaking, and the previous item's result follows underneath.
 

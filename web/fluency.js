@@ -19,11 +19,19 @@ const FLU_METRICS = [   // [key, label, unit, digits]
 const nowS = () => Date.now() / 1000;
 const fluApi = (path, body) => api.post(`/api/fluency/sessions/${flu.sid}/${path}`, body);
 const fluLoading = msg => `<div class="scene-card loading">${icon("loader", "spin")} ${esc(msg)}</div>`;
+/* Japanese with furigana (display tokens from the server), or plain text */
+const fluJa = (tokens, text) => tokens && tokens.length ? renderTokens(tokens) : esc(text || "");
+/* a recording with no speech in it: say so, with the level, instead of "wrong" */
+function fluMicWarning(a) {
+  if (!a || a.speech_s > 0) return "";
+  return `<span class="flu-warn">${icon("mic")} No speech in that recording (peak ${a.peak_db ?? "–"} dB). Check the mic meter at the top.</span>`;
+}
 
 $("#card-fluency").addEventListener("click", fluStart);
 $("#flu-back").addEventListener("click", () => show("home"));
 $("#flu-skip").addEventListener("click", () => fluAct("skip"));
 $("#flu-abort").addEventListener("click", () => { if (confirm("End this session now?")) fluAct("abort"); });
+$("#flu-furigana").addEventListener("change", e => $("#flu-body").classList.toggle("no-furigana", !e.target.checked));
 
 async function fluStart() {
   if (state.session) return guardActiveSession(fluStart);   // a chat is open: report or discard it first
@@ -40,6 +48,8 @@ async function fluStart() {
     Object.assign(flu, { sid: v.session_id, drill: 0, order: null, warmupEnd: null, question: 0, lastReply: null });
   }
   flu.micBlocked = !micOk;
+  $("#flu-furigana").checked = state.settings.furigana !== false;
+  $("#flu-body").classList.toggle("no-furigana", !$("#flu-furigana").checked);
   fluRender(v);
 }
 
@@ -142,22 +152,23 @@ function fluWarmup(v) {
     fd.append("prompt_end", promptEnd);
     const post = () => fetch(`/api/fluency/sessions/${flu.sid}/drill`, { method: "POST", body: fd }).then(x => x.json());
     if (spoken) {
-      const wav = await fluRecord({ limitS: cfg.drill_response_s, endOnSilenceMs: 500 });
-      if (ep !== flu.epoch || !wav) return;
+      const rec = await fluRecord({ limitS: cfg.drill_response_s, endOnSilenceMs: 800 });
+      if (ep !== flu.epoch || !rec) return;
       flu.drill++;
-      fd.append("audio", new Blob([wav], { type: "audio/wav" }), "a.wav");
+      fd.set("prompt_end", promptEnd + rec.offsetS);
+      fd.append("audio", new Blob([rec.wav], { type: "audio/wav" }), "a.wav");
       // recognition takes a moment: the next prompt comes at once, this one's result follows
       post().then(r => {
         if (ep !== flu.epoch) return;
         if (r.asr_failed) { flu.v.plan.asr = false; return fluRender(flu.v); }   // self-checked from here on
-        $("#flu-last").innerHTML = fluDrillResult(r);
+        $("#flu-last").innerHTML = `<span class="sub">Previous:</span> ` + fluDrillResult(r);
       });
       setTimeout(next, 300);
     } else {
       await fluPress($("#flu-result"));
       if (ep !== flu.epoch) return;
       fd.append("onset_s", nowS() - promptEnd);
-      fd.append("correct", await fluSelfCheck(d.answer));
+      fd.append("correct", await fluSelfCheck(d));
       if (ep !== flu.epoch) return;
       flu.drill++;
       const r = await post();
@@ -169,9 +180,15 @@ function fluWarmup(v) {
   next();
 }
 
+/* "motorbike — you said 「車」 ✗ 1.41 s · answer バイク" */
 function fluDrillResult(r) {
-  return `<span class="${r.correct ? "good" : "miss"}">${icon(r.correct ? "check" : "x")}
-    ${(r.latency_ms / 1000).toFixed(2)} s</span> <span class="flu-answer">${esc(r.answer || "")}</span>`;
+  const said = r.transcript == null ? ""                               // self-checked
+    : r.heard ? `<span class="flu-heard">you said 「${esc(r.transcript || "…")}」</span>`
+    : fluMicWarning(r.audio) || `<span class="flu-heard">no answer heard</span>`;
+  return `${r.cue ? `<span class="flu-heard">${esc(r.cue)} —</span>` : ""} ${said}
+    <span class="${r.correct ? "good" : "miss"}">${icon(r.correct ? "check" : "x")}
+    ${r.heard === false ? "" : (r.latency_ms / 1000).toFixed(2) + " s"}</span>
+    <span class="flu-answer">${fluJa(r.answer_tokens, r.answer)}</span>`;
 }
 
 /* resolves on Space / Enter or a tap on el */
@@ -186,9 +203,9 @@ function fluPress(el) {
   });
 }
 
-function fluSelfCheck(answer) {
+function fluSelfCheck(d) {
   return new Promise(resolve => {
-    $("#flu-result").innerHTML = `<span class="flu-answer">${esc(answer)}</span>
+    $("#flu-result").innerHTML = `<span class="flu-answer">${fluJa(d.answer_tokens, d.answer)}</span>
       <button class="btn small" id="flu-yes">${icon("check")} Got it</button>
       <button class="btn small" id="flu-no">${icon("x")} Missed</button>`;
     $("#flu-yes").addEventListener("click", () => resolve(true));
@@ -204,7 +221,8 @@ function fluListen(v) {
   }
   const ep = flu.epoch, sc = v.plan.scene;
   fluApi("present");                       // exposures: logged once, server-side
-  const lines = sc.lines.map((l, k) => `<div class="flu-line" data-k="${k}"><b>${esc(l.speaker)}</b> ${esc(l.japanese)}</div>`).join("");
+  const lines = sc.lines.map((l, k) => `<div class="flu-line" data-k="${k}"><b>${esc(l.speaker)}</b> ${fluJa(l.tokens, l.japanese)}</div>`).join("");
+  const shownText = v.config.scene_text_shown;
   if (v.plan.listen_mode === "text") {     // no voice engine: read it instead
     $("#flu-body").innerHTML = `<div class="flu-card">
       <div class="flu-top"><b>${esc(sc.title || "")}</b><span class="sub">Read it once, at a comfortable pace.</span></div>
@@ -219,13 +237,13 @@ function fluListen(v) {
   }
   $("#flu-body").innerHTML = `<div class="flu-card">
     <div class="flu-top"><b>${esc(sc.title || "")}</b><span class="sub">${icon("volume-2")} ${v.playback_rate.toFixed(2)}× speed</span></div>
-    <p class="sub">Listen for what happens. The text stays hidden unless you need it.</p>
+    <p class="sub">Listen for what happens.</p>
     <div class="flu-controls">
       <button class="btn primary" id="flu-play">${icon("volume-2")} Play</button>
-      <label class="mini-toggle"><input type="checkbox" id="flu-reveal"><span>Show text</span></label>
+      <label class="mini-toggle"><input type="checkbox" id="flu-reveal" ${shownText ? "checked" : ""}><span>Show text</span></label>
       <button class="btn" id="flu-next" disabled>Continue</button>
     </div>
-    <div class="flu-lines hidden" id="flu-lines">${lines}</div></div>`;
+    <div class="flu-lines ${shownText ? "" : "hidden"}" id="flu-lines">${lines}</div></div>`;
   $("#flu-reveal").addEventListener("change", e => $("#flu-lines").classList.toggle("hidden", !e.target.checked));
   $("#flu-next").addEventListener("click", () => fluAct("complete"));
   $("#flu-play").addEventListener("click", async () => {
@@ -266,9 +284,9 @@ function fluQuestions(v) {
   const q = qs[flu.question];
   $("#flu-body").innerHTML = `<div class="flu-card">
     <div class="flu-top"><b>Question ${flu.question + 1} of ${qs.length}</b><span class="sub">Answer as fast as you can.</span></div>
-    <div class="flu-prompt">${esc(q.question)}</div>
+    <div class="flu-prompt">${fluJa(q.question_tokens, q.question)}</div>
     <div class="flu-options">${q.options.map((o, k) =>
-      `<button class="btn flu-opt" data-k="${k}"><kbd>${k + 1}</kbd> ${esc(o)}</button>`).join("")}</div></div>`;
+      `<button class="btn flu-opt" data-k="${k}"><kbd>${k + 1}</kbd> <span>${fluJa(q.option_tokens?.[k], o)}</span></button>`).join("")}</div></div>`;
   const shown = nowS();
   let answered = false;
   const choose = async k => {
@@ -313,17 +331,19 @@ function fluRetell(v) {
     $("#flu-go").classList.add("hidden");
     $("#flu-stop").classList.remove("hidden");
     const promptEnd = nowS();
-    const wav = await fluRecord({ limitS: limit, onTick: ms => { $("#flu-bar").style.width = `${Math.min(100, ms / limit / 10)}%`; } });
-    if (ep !== flu.epoch || !wav) return;
+    const rec = await fluRecord({ limitS: limit, onTick: ms => { $("#flu-bar").style.width = `${Math.min(100, ms / limit / 10)}%`; } });
+    if (ep !== flu.epoch || !rec) return;
     $("#flu-stop").classList.add("hidden");
     $("#flu-result").innerHTML = fluLoading("Measuring…");
     const fd = new FormData();
-    fd.append("prompt_end", promptEnd);
-    fd.append("audio", new Blob([wav], { type: "audio/wav" }), "a.wav");
+    fd.append("prompt_end", promptEnd + rec.offsetS);
+    fd.append("audio", new Blob([rec.wav], { type: "audio/wav" }), "a.wav");
     const r = await fetch(`/api/fluency/sessions/${flu.sid}/retell`, { method: "POST", body: fd }).then(x => x.json());
     if (ep !== flu.epoch) return;
-    $("#flu-result").innerHTML = (r.metrics ? fluMetricsHTML(r.metrics, r.previous)
+    $("#flu-result").innerHTML = (fluMicWarning(r.audio) ? `<p>${fluMicWarning(r.audio)}</p>`
+      : r.metrics ? fluMetricsHTML(r.metrics, r.previous)
       : `<p class="sub">No measurements this time (speech recognition unavailable).</p>`) +
+      (r.transcript ? `<p class="flu-heard">Heard: ${esc(r.transcript)}</p>` : "") +
       `<button class="btn primary" id="flu-next">${n < total ? "Next retell" : "Continue"}</button>`;
     $("#flu-next").addEventListener("click", () => fluAct("complete"));
   });
@@ -340,9 +360,10 @@ async function fluExchange(v) {
   const ep = flu.epoch, ex = v.plan.exchange, cfg = v.config;
   const log = v.plan.exchange_log || [];
   const prompt = v.state.turn === 0 ? ex.question : (flu.lastReply || (log.length ? log[log.length - 1][1] : ex.question));
+  const promptTokens = v.state.turn === 0 ? ex.tokens : prompt === flu.lastReply ? flu.lastReplyTokens : null;
   $("#flu-body").innerHTML = `<div class="flu-card">
     <div class="flu-top"><b>Talk with ${esc(ex.speaker)}</b><span class="sub">Turn ${v.state.turn + 1} of ${cfg.exchange_turns}</span></div>
-    <div class="flu-line"><b>${esc(ex.speaker)}</b> <span id="flu-q" class="hidden">${esc(prompt)}</span>
+    <div class="flu-line"><b>${esc(ex.speaker)}</b> <span id="flu-q" class="hidden">${promptTokens ? renderTokens(promptTokens) : esc(prompt)}</span>
       <label class="mini-toggle"><input type="checkbox" id="flu-reveal"><span>Show text</span></label></div>
     <div id="flu-result" class="flu-result"></div>
     <div class="flu-controls"><button class="btn hidden" id="flu-stop">Done</button></div></div>`;
@@ -362,20 +383,22 @@ async function fluExchange(v) {
   $("#flu-result").innerHTML = `<span class="rec-dot"></span> your turn…`;
   $("#flu-stop").classList.remove("hidden");
   const promptEnd = nowS();
-  const wav = await fluRecord({ limitS: cfg.exchange_answer_limit_s, endOnSilenceMs: 1500 });
-  if (ep !== flu.epoch || !wav) return;
+  const rec = await fluRecord({ limitS: cfg.exchange_answer_limit_s, endOnSilenceMs: 1500 });
+  if (ep !== flu.epoch || !rec) return;
   $("#flu-stop").classList.add("hidden");
   $("#flu-result").innerHTML = fluLoading("…");
   const fd = new FormData();
-  fd.append("prompt_end", promptEnd);
-  fd.append("audio", new Blob([wav], { type: "audio/wav" }), "a.wav");
+  fd.append("prompt_end", promptEnd + rec.offsetS);
+  fd.append("audio", new Blob([rec.wav], { type: "audio/wav" }), "a.wav");
   const r = await fetch(`/api/fluency/sessions/${flu.sid}/exchange`, { method: "POST", body: fd }).then(x => x.json());
   if (ep !== flu.epoch) return;
   if (r.error) { $("#flu-result").innerHTML = `<p class="sub">⚠️ ${esc(r.error)}</p>`; return; }
   flu.lastReply = r.reply;
+  flu.lastReplyTokens = r.reply_tokens;
   $("#flu-result").innerHTML = `<div class="flu-line"><b>You</b> ${esc(r.transcript || "…")}</div>
-    ${r.metrics ? fluMetricsHTML(r.metrics, r.previous) : ""}
-    ${r.last ? `<div class="flu-line"><b>${esc(r.speaker)}</b> ${esc(r.reply)}</div>` : ""}
+    ${fluMicWarning(r.audio)}
+    ${r.metrics && !fluMicWarning(r.audio) ? fluMetricsHTML(r.metrics, r.previous) : ""}
+    ${r.last ? `<div class="flu-line"><b>${esc(r.speaker)}</b> ${fluJa(r.reply_tokens, r.reply)}</div>` : ""}
     <button class="btn primary" id="flu-next">${r.last ? "Finish" : "Continue"}</button>`;
   $("#flu-next").addEventListener("click", () => fluAct("complete"));
   if (r.last && r.reply) fluSay(r.reply, v.plan.voices[r.speaker], v.playback_rate).catch(() => {});
@@ -409,7 +432,8 @@ async function fluMicOpen() {
     });
     const ctx = new AudioContext();
     const src = ctx.createMediaStreamSource(stream);
-    const proc = ctx.createScriptProcessor(1024, 1, 1);   // ~21 ms blocks: the onset timing resolution
+    // the same capture as chat dictation (4096-sample blocks); the start offset is corrected in fluRecProcess
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
     proc.onaudioprocess = ev => fluRecProcess(new Float32Array(ev.inputBuffer.getChannelData(0)));
     src.connect(proc); proc.connect(ctx.destination);
     flu.mic = { stream, ctx, proc, rate: ctx.sampleRate, floor: 0.01 };
@@ -425,10 +449,21 @@ function fluMicClose() {
     flu.mic.ctx.close();
   } catch { /* already closed */ }
   flu.mic = null;
+  fluMeter(0, false);
+}
+
+/* the mic meter in the header: you can see it's hearing you */
+function fluMeter(rms, recording) {
+  const el = $("#flu-level");
+  el.classList.toggle("rec", recording);
+  const db = rms > 0 ? 20 * Math.log10(rms) : -100;                 // −60 dB … 0 dB → 0 … 100%
+  el.firstElementChild.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`;
 }
 
 /* record from now until fluRecStop(), the hard limit, or (endOnSilenceMs) a
-   pause after speech; resolves with a 16 kHz WAV, or null if cancelled */
+   pause after speech; resolves with {wav (16 kHz), offsetS}, or null if
+   cancelled. offsetS: where the recording really starts relative to now
+   (audio arrives in blocks), to add to the prompt-end time. */
 function fluRecord({ limitS, endOnSilenceMs = 0, onTick = null }) {
   if (flu.mic && flu.mic.ctx.state === "suspended") flu.mic.ctx.resume();
   return new Promise(resolve => {
@@ -442,9 +477,11 @@ function fluRecProcess(buf) {
   let sum = 0;
   for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
   const rms = Math.sqrt(sum / buf.length);
+  fluMeter(rms, !!r);
   if (!r) { m.floor = Math.min(0.02, m.floor * 0.95 + rms * 0.05); return; }   // learn the room's noise
-  r.chunks.push(buf);
   const ms = (buf.length / m.rate) * 1000;
+  if (!r.chunks.length) r.startAt = performance.now() - ms;          // this block began one block ago
+  r.chunks.push(buf);
   if (!r.started) {
     r.voiced = rms > Math.max(m.floor * 3, 0.012) ? r.voiced + ms : 0;
     if (r.voiced >= 150) r.started = true;
@@ -461,5 +498,5 @@ function fluRecStop() {
   const r = flu.rec;
   if (!r || !flu.mic) return;
   flu.rec = null;
-  r.resolve(r.chunks.length ? encodeWav(r.chunks, flu.mic.rate) : null);
+  r.resolve(r.chunks.length ? { wav: encodeWav(r.chunks, flu.mic.rate), offsetS: (r.startAt - r.t0) / 1000 } : null);
 }

@@ -182,10 +182,10 @@ def generate_tasks(draft, scene: dict, profile: Profile, targets: list, cfg: dic
 
 
 def _display(rec: dict) -> str:
-    """How a word is shown: its normal spelling, with the reading if different."""
+    """How a word is shown: its normal spelling (furigana come with the display tokens)."""
     if rec["lemma"].startswith("reading:"):
         return rec.get("text") or rec["reading"]
-    return rec["lemma"] if rec["lemma"] == rec.get("reading") else f"{rec['lemma']}（{rec['reading']}）"
+    return rec["lemma"]
 
 
 def fallback_questions(scene: dict, profile: Profile, targets: list, n: int, have: list, rng) -> list:
@@ -216,7 +216,7 @@ def word_drills(items: list, profile: Profile) -> list:
     """Warm-up prompts for words: the English meaning; the learner says the word."""
     records = {w["lemma"]: w for w in profile.snapshot["words"]}
     return [{"item": w, "kind": "word", "cue": records[w]["meaning"], "answer": _display(records[w]),
-             "label": w.removeprefix("reading:")}
+             "reading": records[w].get("reading", ""), "label": w.removeprefix("reading:")}
             for w in items if w in records and records[w].get("meaning")]
 
 

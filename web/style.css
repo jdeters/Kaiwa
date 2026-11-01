@@ -528,3 +528,10 @@ ruby rt { font-size: .55em; color: var(--accent); font-weight: 600; }
 kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px; color: var(--sub); }
 .rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); animation: pulse 1s infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
+.flu-level { width: 46px; height: 8px; border-radius: 4px; background: var(--border); overflow: hidden; }
+.flu-level span { display: block; height: 100%; width: 0; background: var(--green); transition: width .08s linear; }
+.flu-level.rec span { background: var(--accent); }
+.flu-heard { color: var(--sub); }
+.flu-warn { color: var(--amber); font-weight: 600; }
+#flu-body .tok { cursor: default; }
+#flu-body .tok:hover { background: none; }

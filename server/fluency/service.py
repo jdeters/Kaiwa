@@ -145,12 +145,30 @@ def learner_name() -> str:
     return (db.get_profile().get("name") or "").strip()
 
 
+def ruby(text: str, reading: str | None = None) -> list:
+    """Display tokens with furigana, as the chat shows them ([] if they can't be
+    made: the client then shows plain text)."""
+    try:
+        return learner.tokens(text, reading) if text else []
+    except Exception:
+        return []
+
+
 def _public_plan(plan: dict) -> dict:
-    """What the client sees: no right answers to the questions before they're
-    given. (Drill answers stay: without speech recognition the learner checks
-    their own answer against it.)"""
-    out = {k: v for k, v in plan.items() if k != "questions"}
-    out["questions"] = [{k: v for k, v in q.items() if k != "answer"} for q in plan["questions"]]
+    """What the client sees, with furigana tokens for every Japanese string,
+    and no right answers to the questions before they're given. (Drill answers
+    stay: without speech recognition the learner checks their own answer.)"""
+    out = {k: v for k, v in plan.items() if k not in ("questions", "drills", "scene", "exchange")}
+    out["drills"] = [{**d, "answer_tokens": ruby(d.get("answer", ""), d.get("reading") or None)}
+                     for d in plan["drills"]]
+    out["questions"] = [{**{k: v for k, v in q.items() if k != "answer"},
+                         "question_tokens": [] if q.get("fallback") else ruby(q["question"]),
+                         "option_tokens": [ruby(o) for o in q["options"]]} for q in plan["questions"]]
+    sc = plan.get("scene")
+    out["scene"] = sc and {**sc, "lines": [{**l, "tokens": ruby(l["japanese"], l.get("reading"))}
+                                           for l in sc["lines"]]}
+    ex = plan.get("exchange")
+    out["exchange"] = ex and {**ex, "tokens": ruby(ex["question"])}
     return out
 
 
@@ -163,7 +181,7 @@ def view(sid: int) -> dict | None:
     return {"session_id": sid, "state": row["state"], "plan": _public_plan(row["plan"]),
             "summary": row["summary"], "playback_rate": playback_rate(cfg),
             "retell_limit": session.retell_limit(st, cfg),
-            "config": {k: cfg[k] for k in ("warmup_s", "drill_response_s", "retell_limits_s",
+            "config": {k: cfg[k] for k in ("warmup_s", "drill_response_s", "retell_limits_s", "scene_text_shown",
                                            "exchange_turns", "exchange_answer_limit_s")}}
 
 
@@ -243,12 +261,15 @@ def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
         correct = bool(transcript) and tasks.drill_correct(d, transcript, learner.eligible())
     else:
         correct = self_correct
+    onset_heard = onset_s is not None
     if onset_s is None:                           # no answer within the limit
         onset_s, correct = cfg["drill_response_s"], False
     ev = events.response(sid, "warmup_drill", prompt_end, prompt_end + onset_s, item_id=d["item"], correct=correct)
     db.add_response(ev)
-    return {"latency_ms": ev.latency_ms, "correct": correct, "transcript": transcript,
-            "answer": d.get("answer"), "label": d.get("label")}
+    return {"latency_ms": ev.latency_ms, "correct": correct, "transcript": transcript, "heard": onset_heard,
+            "audio": _audio_check(audio) if audio is not None else None,
+            "answer": d.get("answer"), "answer_tokens": ruby(d.get("answer", ""), d.get("reading") or None),
+            "label": d.get("label"), "cue": d.get("cue")}
 
 
 def present(sid: int) -> dict:
@@ -292,6 +313,13 @@ def answer(sid: int, index: int, choice: int, prompt_end: float, onset: float) -
     return {"correct": correct, "answer": q["answer"], "latency_ms": ev.latency_ms}
 
 
+def _audio_check(audio: bytes) -> dict | None:
+    try:
+        return stt.audio_check(audio)
+    except Exception:
+        return None
+
+
 def _speak_metrics(sid: int, audio: bytes, cfg: dict, context: str = "") -> tuple:
     """(transcript, metrics, onset seconds); metrics None if recognition failed."""
     try:
@@ -318,7 +346,7 @@ def retell(sid: int, audio: bytes, prompt_end: float) -> dict:
         db.add_attempt(sid, "retell", attempt, m, scene_id, text)
     if onset is not None:
         db.add_response(events.response(sid, "retell", prompt_end, prompt_end + onset))
-    return {"attempt": attempt, "limit_s": limit, "transcript": text, "metrics": m,
+    return {"attempt": attempt, "limit_s": limit, "transcript": text, "metrics": m, "audio": _audio_check(audio),
             "previous": previous[-1]["metrics"] if previous else None}
 
 
@@ -355,5 +383,6 @@ def exchange(sid: int, audio: bytes, prompt_end: float, client, model: str) -> d
         db.update_fluency_session(sid, plan=row["plan"])
     previous = db.attempts(sid, "exchange_turn")
     return {"turn": turn, "last": last, "transcript": text, "metrics": m, "speaker": speaker,
-            "reply": reply["reply"], "english": reply["english"], "reply_status": reply["status"],
+            "reply": reply["reply"], "reply_tokens": ruby(reply["reply"]), "english": reply["english"],
+            "reply_status": reply["status"], "audio": _audio_check(audio),
             "previous": previous[-2]["metrics"] if m is not None and len(previous) > 1 else None}
