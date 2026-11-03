@@ -49,6 +49,17 @@ def index():
 app.mount("/static", StaticFiles(directory=WEB), name="static")
 
 
+@app.middleware("http")
+async def revalidate_app_files(request: Request, call_next):
+    """The page and its scripts are checked with the server on every load (a
+    304 when unchanged): without this, browsers keep using an old app.js or
+    fluency.js for a while after an update."""
+    resp = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        resp.headers.setdefault("Cache-Control", "no-cache")
+    return resp
+
+
 # ------------------------------------------------------------------- status
 
 @app.get("/api/health")
