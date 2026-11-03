@@ -135,7 +135,7 @@ The **Fluency session** (top of Home) is about 12 minutes of timed work on known
 
 | # | Phase | Default | What happens |
 |---|---|---|---|
-| 1 | Warm-up drill | 2 min (`warmup_s`) | An English cue; you say the Japanese aloud. Results (what was heard, right/wrong, latency to voice onset) come in one table when the warm-up ends, not under the next prompt. Words: the scene's targets, then the next by R5 priority (`warmup_words`, 30). Grammar targets get one drill each: an English sentence whose answer uses that grammar. |
+| 1 | Warm-up drill | 2 min (`warmup_s`) | An English cue; you say the Japanese aloud, then press → (or tap Next) for the next one: the recording runs until then, or until `drill_response_s` (5 s), so a pause never cuts an answer short or spills it into the next prompt. Results (what was heard, right/wrong, latency to voice onset) come in one table when the warm-up ends, not under the next prompt. Words: the scene's targets, then the next by R5 priority (`warmup_words`, 30). Grammar targets get one drill each: an English sentence whose answer uses that grammar. |
 | 2 | Scene listening | ~3 min | The validated scene, played line by line through VOICEVOX at your playback rate. The text is shown, with furigana (`scene_text_shown`; a toggle hides it). The spec hid it by default; changed at your request. |
 | 3 | Comprehension | ~1 min | `comprehension_questions` (3) questions, each hinging on one target item (logged with its `item_id`). Answer with a click or the 1–3 keys; latency to the first keypress. |
 | 4 | Retell ×3 | ~4–5 min | Retell the scene, three times, in `retell_limits_s` (90, 60, 45) seconds. Recording stops at the limit, in the browser and again on the server. After each: speech rate, mean length of run and silent pauses vs. the previous attempt. |
@@ -149,7 +149,7 @@ The **Fluency session** (top of Home) is about 12 minutes of timed work on known
 
 Each drill answer's transcript and level check are stored (`fluency_attempts`, task `warmup_drill`), so recognition can be checked afterwards. Whisper gets the drill's words as its prompt: single words with no context are its weak spot, and the list steers it toward ~30 words, not toward the one being drilled.
 
-**Recognition runs behind the drill.** Whisper takes a second or two, so the next prompt appears as soon as you stop speaking, and the previous item's result follows underneath.
+**Recognition runs behind the drill.** Whisper takes a second or two, so the next prompt appears as soon as you press →; results are collected for the table at the end.
 
 **The scene is written while you drill.** The session starts at once with the warm-up, which needs no LLM. The scene and its tasks (questions, grammar drills, exchange opener: one LLM call, validated piece by piece with the same repair loop as scenes) are generated in the background. Grammar drills join the queue when they're ready. Anything that still fails validation is dropped, never shown.
 

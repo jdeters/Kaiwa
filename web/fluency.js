@@ -145,16 +145,23 @@ function fluWarmup(v) {
     const index = flu.order[flu.drill], d = flu.v.plan.drills[index];
     $("#flu-cue").innerHTML = `<div class="flu-kind">${d.kind === "grammar" ? esc(d.label) : "word"}</div>
       <div class="flu-prompt">${esc(d.cue)}</div>`;
-    $("#flu-result").innerHTML = spoken ? `<span class="rec-dot"></span> listening…`
-      : `<span class="sub">Say it aloud, then press <kbd>Space</kbd> or tap here.</span>`;
+    $("#flu-result").innerHTML = spoken
+      ? `<span class="rec-dot"></span> <span id="flu-status">listening… say it, then press</span>
+         <button class="btn small" id="flu-nextw">Next <kbd>→</kbd></button>`
+      : `<span class="sub">Say it aloud, then press <kbd>→</kbd> or tap here.</span>`;
     const promptEnd = nowS();
     const fd = new FormData();
     fd.append("index", index);
     fd.append("prompt_end", promptEnd);
     const post = () => fetch(`/api/fluency/sessions/${flu.sid}/drill`, { method: "POST", body: fd }).then(x => x.json());
     if (spoken) {
-      const rec = await fluRecord({ limitS: cfg.drill_response_s, endOnSilenceMs: 800 });
+      // you move on: → ends the recording (or the time limit does, and → still moves on)
+      let moved = false;
+      const pressed = fluPress($("#flu-nextw"), ["ArrowRight"]);
+      pressed.then(() => { moved = true; fluRecStop(); });
+      const rec = await fluRecord({ limitS: cfg.drill_response_s });
       if (ep !== flu.epoch || !rec) return;
+      if (!moved) $("#flu-status").textContent = "time's up — press";
       flu.drill++;
       fd.set("prompt_end", promptEnd + rec.offsetS);
       fd.append("audio", new Blob([rec.wav], { type: "audio/wav" }), "a.wav");
@@ -166,9 +173,11 @@ function fluWarmup(v) {
         }
         flu.results.push(r);
       }));
-      setTimeout(next, 500);
+      await pressed;
+      if (ep !== flu.epoch) return;
+      next();
     } else {
-      await fluPress($("#flu-result"));
+      await fluPress($("#flu-result"), ["ArrowRight", " ", "Enter"]);
       if (ep !== flu.epoch) return;
       fd.append("onset_s", nowS() - promptEnd);
       fd.append("correct", await fluSelfCheck(d));
@@ -217,12 +226,12 @@ async function fluWarmupDone(ep) {
   $("#flu-next").addEventListener("click", () => fluAct("complete"));
 }
 
-/* resolves on Space / Enter or a tap on el */
-function fluPress(el) {
+/* resolves on one of the keys or a tap on el */
+function fluPress(el, keys) {
   return new Promise(resolve => {
     const off = () => { document.removeEventListener("keydown", key); el.removeEventListener("click", done); };
     const done = () => { off(); resolve(); };
-    const key = e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); done(); } };
+    const key = e => { if (keys.includes(e.key)) { e.preventDefault(); done(); } };
     document.addEventListener("keydown", key);
     el.addEventListener("click", done);
     flu.offs.push(off);
