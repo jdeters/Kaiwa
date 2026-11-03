@@ -146,6 +146,9 @@ def system_prompt(profile: Profile, concepts: dict) -> str:
         if c:
             lines.append(f"- {c['name']}: {c['gloss']} e.g. {c['example']}")
     lines += ["", "ALWAYS-ALLOWED WORDS: " + "、".join(generate._load_closed()), "",
+              "COUNTERS AND SUFFIXES, only right after a number or a name (3日, 2本, 田中さん); on "
+              "their own they are other words (日 day, 本 book, 人 person) and need the vocabulary: "
+              + "、".join(generate._load_suffixes()), "",
               "VOCABULARY (dictionary form, reading in parentheses, meaning; use each word only in "
               "that meaning, never for a word that merely sounds the same; kana-only entries may be "
               "written in kanji if that's the normal spelling):",

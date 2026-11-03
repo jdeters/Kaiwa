@@ -29,3 +29,9 @@ def create_message(client, model: str, **kwargs):
 def _load_closed() -> list:
     with open(os.path.join(grammar.CONTENT, "closed_class.yaml"), encoding="utf-8") as f:
         return yaml.safe_load(f)["words"]
+
+
+def _load_suffixes() -> list:
+    """Counters and name suffixes, allowed only right after a number or a name."""
+    with open(os.path.join(grammar.CONTENT, "closed_class.yaml"), encoding="utf-8") as f:
+        return yaml.safe_load(f).get("suffixes") or []

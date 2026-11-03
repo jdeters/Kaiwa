@@ -181,7 +181,9 @@ def build(cfg: dict) -> dict:
         lessons = rec.setdefault("textbook_lessons", [])
         lessons.extend(bl for bl in evidence["textbook_lessons"] if bl not in lessons)
 
-    def add_word(lemma, reading, meaning, tier, source, n):
+    def add_word(lemma, reading, meaning, tier, source, n, evidence_too=True):
+        """evidence_too=False: a compound's piece (日 of 四日), which the
+        compound's cards are no evidence for."""
         rec = words.get(lemma)
         if rec is None or TIER_RANK[tier] > TIER_RANK[rec["tier"]]:
             words[lemma] = {"lemma": lemma, "reading": reading, "meaning": meaning,
@@ -189,9 +191,12 @@ def build(cfg: dict) -> dict:
                             "lesson": n if rec is None else _min_lesson(rec["lesson"], n),
                             "cards": (rec or {}).get("cards", []),
                             "textbook_lessons": (rec or {}).get("textbook_lessons", [])}
+            if rec and rec.get("part"):      # replacing the record keeps what it is
+                words[lemma]["part"] = True
         else:
             rec["lesson"] = _min_lesson(rec["lesson"], n)
-        attach(words[lemma])
+        if evidence_too:
+            attach(words[lemma])
 
     def add_reading(kana, meaning, tier, source, n, part=False):
         """part: not a word in its own right — a fragment of a kana-only entry
@@ -226,7 +231,7 @@ def build(cfg: dict) -> dict:
                 words[variant]["parts"] = [t.key for t in toks]
                 for t in content:
                     new = t.key not in words
-                    add_word(t.key, t.lform, "", tier, source, n)
+                    add_word(t.key, t.lform, "", tier, source, n, evidence_too=False)
                     if new:
                         words[t.key]["part"] = True
             elif _has_kanji(variant):
@@ -406,7 +411,9 @@ class Profile:
         # compounds the tokenizer splits, by their tokens' keys, longest first
         self.compounds = sorted(compounds, key=lambda c: -len(c[0]))
         with open(os.path.join(grammar.CONTENT, "closed_class.yaml"), encoding="utf-8") as f:
-            self.closed = set(yaml.safe_load(f)["words"])
+            closed = yaml.safe_load(f)
+        self.closed = set(closed["words"])
+        self.suffixes = set(closed.get("suffixes") or ())   # only after a number or a name
         # one id per word for tracking: a lemma (飲む), or "reading:…" for words
         # known only in kana; a kana reading of a known lemma maps to the lemma —
         # the deck's reading first (うち → 家, though UniDic reads 家 いえ)
@@ -417,7 +424,7 @@ class Profile:
         for orth, reading in self.kanji_readings.items():
             if orth in self.lemmas and not _numeral(orth):
                 self.word_ids.setdefault(reading, orth)
-            elif orth in self.closed or _numeral(orth):
+            elif orth in self.closed or orth in self.suffixes or _numeral(orth):
                 self._untracked_readings.add(reading)
         for w in self.lemmas.values():
             if w["reading"]:
@@ -466,6 +473,14 @@ class Profile:
         # like a known word is another word (殺る is not やる, 前部 is not ぜんぶ)
         return bool(tok.lform) and tok.lform in self.readings and not any(
             "一" <= c <= "鿿" for c in tok.surface)
+
+    def suffix_ok(self, toks: list, i: int) -> bool:
+        """A counter or name suffix in suffix position: after a number or a
+        name, or tagged as a suffix (3日, 2本, 田中さん). Alone, 日 is "day"."""
+        t = toks[i]
+        if t.lemma not in self.suffixes and t.surface not in self.suffixes:
+            return False
+        return t.pos1 == "接尾辞" or (i > 0 and toks[i - 1].pos2 in ("数詞", "固有名詞"))
 
     def word_id(self, tok: morph.Tok) -> str | None:
         """Tracking id of a known content word, or None (unknown words,

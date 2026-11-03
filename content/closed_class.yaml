@@ -1,7 +1,7 @@
 # Words every learner may see regardless of their vocabulary list: pronouns,
-# question words, number/counter suffixes, and basic responses. Matched by
-# lemma or by reading (hiragana). Particles and auxiliaries are grammar and are
-# handled by the grammar detector instead.
+# question words and basic responses. Matched by lemma or by reading
+# (hiragana). Particles and auxiliaries are grammar and are handled by the
+# grammar detector instead.
 
 words:
   # demonstratives & pronouns
@@ -43,7 +43,13 @@ words:
   - そう
   - じゃ
   - では
-  # name / number / counter suffixes
+  # honorific prefixes (お茶, ご飯)
+  - 御
+
+# Counters and name suffixes: allowed only right after a number or a name,
+# where UniDic tags them as suffixes (3日, 2本, 田中さん). On their own they are
+# other words (日 "day", 本 "book", 人 "person") and must be known as such.
+suffixes:
   - さん
   - 円
   - 時
@@ -65,5 +71,3 @@ words:
   - 歳
   - 才
   - 名
-  # honorific prefixes (お茶, ご飯)
-  - 御

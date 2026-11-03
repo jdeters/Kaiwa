@@ -106,6 +106,8 @@ def validate(text: str, profile: Profile, concepts: dict | None = None,
             if res.proper_nouns and i - 1 not in exempt:
                 res.proper_nouns[-1] += t.surface
             continue
+        if profile.suffix_ok(toks, i):                 # 3日, 田中さん: a counter or suffix
+            continue
         if not profile.known(t):
             res.violations.append(Violation("vocab", t.surface, f"({t.lemma}) is not a word the learner knows"))
     return res

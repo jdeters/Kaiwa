@@ -290,3 +290,27 @@ def test_build_reads_an_exported_deck_for_chosen_lessons(tmp_path, monkeypatch):
     readings = {w["reading"] for w in snap["words"]}
     assert "えいが" in readings and "しごと" not in readings           # only the chosen lesson's words
     assert snap["textbooks"]["jfbp-r4-kana"] == [2] and "no.possession" in snap["grammar"]
+
+
+def test_counters_and_suffixes_only_after_a_number_or_a_name(profile):
+    assert validator.validate("映画は3時です。", profile).ok          # 時 after a number
+    assert validator.validate("田中さんは映画を見ました。", profile).ok  # さん after a name
+    r = validator.validate("その日は映画を見ました。", profile)         # 日 alone is "day": a word
+    assert [v.text for v in r.violations] == ["日"]
+
+
+def test_compound_pieces_are_not_evidence_for_themselves(mock_anki):
+    from server.learner import profile as P
+    note = iter(range(1, 100))
+
+    def card(w, r, m):
+        return {"note": next(note), "fields": {"W": {"value": w}, "R": {"value": r}, "M": {"value": m}},
+                "type": 2, "interval": 30, "deckName": "Core"}
+    mock_anki({"Core": [card("四日", "よっか", "4th of the month"), card("土曜日", "どようび", "Saturday")]})
+    cfg = {"textbook": "jfbp-r4-kana", "lesson": 10, "sources": [
+        {"deck": "Core", "word_field": "W", "reading_field": "R", "meaning_field": "M",
+         "include": "studied", "kanji": True}]}
+    words = {w["lemma"]: w for w in P.build(cfg)["words"]}
+    assert words["四日"]["cards"] and words["土曜日"]["cards"]
+    assert words["日"]["part"] and not words["日"]["cards"]       # 日 of 四日 isn't a reviewed word
+    assert words["土曜"]["part"] and not words["土曜"]["cards"]

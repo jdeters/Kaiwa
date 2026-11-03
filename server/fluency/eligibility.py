@@ -90,7 +90,7 @@ def eligible_snapshot(snapshot: dict, cfg: dict, lesson_dates: dict, known_gramm
     out = {**snapshot, "words": words, "phrases": phrases,
            "grammar": sorted(known_grammar(lessons)),
            "kana_spellings": {k: v for k, v in snapshot.get("kana_spellings", {}).items() if k in kept_kana}}
-    textbook_only = sorted(w["reading"] for w in snapshot["words"] if not w.get("cards"))
+    textbook_only = sorted(w["reading"] for w in snapshot["words"] if not w.get("cards") and not w.get("part"))
     report = {"words": len(words), "words_total": len(snapshot["words"]),
               "textbook_only": textbook_only,     # no Anki evidence: kept for adding back later
               "phrases": len(phrases), "grammar": len(out["grammar"]),
