@@ -6,6 +6,7 @@ scene and its tasks are generated in the background meanwhile (prepare). The
 session's state machine (session.py) is read and written under one lock, since
 the background build may degrade it while the learner is acting on it.
 """
+import functools
 import random
 import threading
 
@@ -257,12 +258,15 @@ def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
     transcript = None
     if audio is not None:
         audio = stt.clip(audio, cfg["drill_response_s"])
-        # single words are hard for Whisper with no context: the drill's words, as
-        # its prompt, steer it toward them (any of ~30, not this answer)
-        vocab = "、".join(x["answer"] for x in plan["drills"] if x["kind"] == "word")
+        # single words are hard for Whisper with no context. Its prompt: the drill's
+        # words as they're said (kana, every reading: 金 is かね and きん), and the
+        # expected answer as a hotword. That leans close calls toward the answer;
+        # a different word still comes out as itself.
+        vocab = "、".join(dict.fromkeys(r for x in plan["drills"] if x["kind"] == "word" for r in _said(x)))
         try:
             onset_s = stt.speech_onset(audio)
-            transcript = stt.transcribe(audio, context=vocab) if onset_s is not None else ""
+            transcript = (stt.transcribe(audio, context=vocab, hotwords="、".join(_said(d)))
+                          if onset_s is not None else "")
         except Exception as e:
             _asr_failed(sid, f"drill recognition failed: {e}")
             return {"asr_failed": True, "answer": d.get("answer"), "label": d.get("label")}
@@ -286,12 +290,22 @@ def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
             "label": d.get("label"), "cue": d.get("cue")}
 
 
-def _readings(form: str) -> list:
+@functools.lru_cache(maxsize=2048)
+def _readings(form: str) -> tuple:
     """Every dictionary reading of a written form (金: かね and きん)."""
     try:
-        return [r["reading"] for r in dictionary.search(form) if r["form"] == form] if form else []
+        return tuple(dict.fromkeys(r["reading"] for r in dictionary.search(form) if r["form"] == form)) if form else ()
     except Exception:
-        return []
+        return ()
+
+
+def _said(drill: dict) -> list:
+    """How a drill's answer may be said, as recognition should write it: a
+    katakana word as written, otherwise its readings in kana."""
+    answer = drill.get("answer", "")
+    if answer and all("ァ" <= c <= "ヺ" or c == "ー" for c in answer):
+        return [answer]
+    return list(dict.fromkeys([drill.get("reading", ""), *_readings(answer)])) or [answer]
 
 
 def present(sid: int) -> dict:

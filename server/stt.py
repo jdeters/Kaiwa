@@ -137,14 +137,16 @@ def transcribe_words(wav_bytes: bytes, language: str = "ja", context: str = "",
     return text, words
 
 
-def transcribe(wav_bytes: bytes, language: str = "ja", context: str = "") -> str:
+def transcribe(wav_bytes: bytes, language: str = "ja", context: str = "", hotwords: str = "") -> str:
     """context: the conversation so far (the partner's last line). Passed as
-    Whisper's prompt, it steers ambiguous sounds toward words that fit."""
+    Whisper's prompt, it steers ambiguous sounds toward words that fit.
+    hotwords: words the speaker is expected to say (a drill's answer)."""
     segments, _ = load().transcribe(
         _pcm16k(wav_bytes), language=language, beam_size=5,
         vad_filter=True,                   # skip silence: whisper hallucinates on it
         condition_on_previous_text=False,
         initial_prompt=context or None,
+        hotwords=hotwords or None,
     )
     text = "".join(s.text for s in segments).strip()
     # strip bracketed non-speech artifacts like [音楽], (笑い)
