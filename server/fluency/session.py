@@ -1,32 +1,32 @@
-"""R6: the session flow, as a state machine, and the playback-rate ladder.
+"""The session as a state machine, and how long each delivery may run.
 
-A session runs five phases in order — warm-up drill, scene listening,
-comprehension check, retell ×3 (4/3/2 with shrinking hard limits), short
-exchange — then is done. Each phase can be completed or skipped, and the whole
-session aborted, at any point.
+A daily session: warm-up (cued sentences, self-checked) → plan (read and hear
+today's message, once) → three deliveries of that message, each with less
+time (delivery_ratios × the first delivery's limit) → done. A probe: plan →
+one delivery with no clock. Any phase can be completed or skipped, the session
+aborted at any point.
 
-A phase the session can't run (no scene because generation and every cached
-scene failed; no comprehension questions; no speech recognition for the
-exchange) is left out of `available` from the start, or dropped later by
-degrade(): the session moves past it and still finishes. Every degradation is
-recorded with the subsystem that failed.
+A phase the session can't run (no message in stock: no plan, no deliveries)
+is left out of `available`, or dropped later by degrade(); the session moves
+past it and still finishes. Every degradation is recorded with the subsystem
+that failed.
 
 Pure: state in, state out. The server persists it as JSON.
 """
 from dataclasses import asdict, dataclass, field
 
-PHASES = ("warmup", "listening", "comprehension", "retell", "exchange")
+PHASES = ("warmup", "plan", "deliver")
 FINAL = ("done", "aborted")
 ACTIONS = ("complete", "skip", "abort")
-SUBSYSTEMS = ("tts", "asr", "llm")
+SUBSYSTEMS = ("anki", "asr", "tts", "llm", "content")
 
 
 @dataclass
 class SessionState:
     phase: str = "warmup"
     available: list = field(default_factory=lambda: list(PHASES))
-    retell: int = 0            # retell attempts finished
-    turn: int = 0              # exchange turns finished
+    deliveries: int = 3            # how many this session has
+    delivered: int = 0             # deliveries finished
     skipped: list = field(default_factory=list)
     degraded: list = field(default_factory=list)   # [{"subsystem", "phase", "detail"}]
 
@@ -47,18 +47,17 @@ def _next(s: SessionState, after: str) -> str:
     return next((p for p in rest if p in s.available), "done")
 
 
-def start(available) -> SessionState:
+def start(available, deliveries: int) -> SessionState:
     """A new session over the phases it can run, at the first of them."""
-    available = [p for p in PHASES if p in available]
-    s = SessionState(phase="warmup", available=available)
-    if "warmup" not in available:
+    s = SessionState(phase="warmup", available=[p for p in PHASES if p in available], deliveries=deliveries)
+    if "warmup" not in s.available:
         s.phase = _next(s, "warmup")
     return s
 
 
-def advance(s: SessionState, action: str, cfg: dict) -> SessionState:
-    """complete: the current step is over — the next retell attempt, the next
-    exchange turn, or the next phase. skip: leave the whole phase. abort: stop."""
+def advance(s: SessionState, action: str) -> SessionState:
+    """complete: the current step is over (the next delivery, or the next
+    phase). skip: leave the whole phase. abort: stop."""
     if action not in ACTIONS:
         raise ValueError(f"unknown action {action!r}")
     if s.finished:
@@ -70,13 +69,9 @@ def advance(s: SessionState, action: str, cfg: dict) -> SessionState:
         s.skipped.append(s.phase)
         s.phase = _next(s, s.phase)
     else:
-        if s.phase == "retell":
-            s.retell += 1
-            if s.retell < len(cfg["retell_limits_s"]):
-                return s
-        if s.phase == "exchange":
-            s.turn += 1
-            if s.turn < cfg["exchange_turns"]:
+        if s.phase == "deliver":
+            s.delivered += 1
+            if s.delivered < s.deliveries:
                 return s
         s.phase = _next(s, s.phase)
     return s
@@ -95,22 +90,28 @@ def degrade(s: SessionState, subsystem: str, detail: str = "", drop=()) -> Sessi
     return s
 
 
-def retell_limit(s: SessionState, cfg: dict) -> int:
-    """The hard limit (seconds) of the current retell attempt."""
-    limits = cfg["retell_limits_s"]
-    return limits[min(s.retell, len(limits) - 1)]
+# ------------------------------------------------------------------ time limits
+
+def delivery_limit(s: SessionState, first_limit_s: float | None, cfg: dict) -> float | None:
+    """The hard limit (seconds) of the current delivery: delivery_ratios × the
+    first delivery's limit (100%, 75%, 50%: 4/3/2-style). None: no clock (a probe)."""
+    if first_limit_s is None:
+        return None
+    ratios = cfg["delivery_ratios"]
+    return round(first_limit_s * ratios[min(s.delivered, len(ratios) - 1)], 1)
 
 
-# ------------------------------------------------------------------ playback ladder
-
-def next_playback_rate(rate: float, accuracy: float | None, cfg: dict) -> float:
-    """After a session: one step faster if comprehension accuracy reached the
-    gate, one step slower if not, within [min, max]. No questions answered
-    (accuracy None) leaves the rate as it was."""
-    if accuracy is None:
-        return rate
-    if accuracy >= cfg["comprehension_gate"]:
-        rate = min(rate + cfg["playback_rate_step"], cfg["playback_rate_max"])
-    else:
-        rate = max(rate - cfg["playback_rate_step"], cfg["playback_rate_min"])
-    return round(rate, 3)
+def next_first_limit(current: float, recent: list, cfg: dict) -> float:
+    """The first delivery's limit for the next session, following what you can
+    fill. recent: [(limit_s, share of it used)] of recent first deliveries,
+    newest first; only those at the current limit count, so one change is
+    judged afresh before the next. One step longer when at least fill_high was
+    used in adapt_needed of the last adapt_window; one step shorter when the
+    latest was under fill_low; within [min, max]."""
+    window = [f for limit, f in recent if limit == current and f is not None][:cfg["adapt_window"]]
+    step = cfg["first_delivery_step_s"]
+    if sum(1 for f in window if f >= cfg["fill_high"]) >= cfg["adapt_needed"]:
+        current += step
+    elif window and window[0] < cfg["fill_low"]:
+        current -= step
+    return max(cfg["first_delivery_min_s"], min(cfg["first_delivery_max_s"], current))

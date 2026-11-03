@@ -1,21 +1,18 @@
-"""R6 endpoints: /api/fluency/… (mounted by server/main.py).
+"""Fluency endpoints: /api/fluency/… (mounted by server/main.py).
 
-Timestamps from the client are epoch seconds (its clock): prompt_end when the
-prompt finished (text shown, audio ended) and recording began at the same
-moment, so voice onset in the recording is the response latency."""
+Timestamps from the client are epoch seconds (its clock): prompt_end is when
+the prompt finished and recording began, so voice onset in the recording is
+the response latency."""
 from fastapi import APIRouter, Body, File, Form, UploadFile
 from fastapi.responses import JSONResponse
 
-from .. import db, llm, stt, tts
+from .. import db, llm
 from ..learner import service as learner
 from . import service
 
-router = APIRouter(prefix="/api/fluency")
-
 
 def _llm():
-    """(client, model); client None without an API key — generation then fails
-    and the session degrades instead of refusing to start."""
+    """(client, model); client None without an API key (the refill then reports it)."""
     s = db.get_profile()["settings"]
     try:
         return llm.client(s), llm.model(s)
@@ -23,26 +20,44 @@ def _llm():
         return None, llm.model(s)
 
 
-def _voices() -> list:
-    """The learner's chosen voice for the first speaker, another for the second."""
-    first = db.get_setting("voice") or tts.default_voice()
-    if not first:
-        return []
-    other = next((f"vv:{v}" for v in tts.PREFERRED_VV_STYLES if f"vv:{v}" != first), None)
-    return [first, other] if first.startswith("vv:") and other else [first]
+def refill_soon():
+    """Top up the content stock in the background (never blocks a session)."""
+    if learner.profile():
+        service.refill_async(*_llm())
+
+
+router = APIRouter(prefix="/api/fluency")
 
 
 def _missing(sid: int):
-    return JSONResponse({"error": f"no fluency session {sid}"}, status_code=404)
+    return JSONResponse({"error": f"no session {sid}"}, status_code=404)
+
+
+@router.get("/stock")
+def stock():
+    return service.stock_status()
+
+
+@router.post("/stock/refill")
+def refill():                      # sync: generation calls Claude
+    if not learner.profile():
+        return JSONResponse({"error": "no learner profile yet: build it from Anki in Settings"}, status_code=409)
+    return service.refill(*_llm())
+
+
+@router.get("/sessions")
+def recent():
+    """Recent sessions with their summaries, newest first (the Progress page)."""
+    return [{"id": s["id"], "kind": s["kind"], "started_at": s["started_at"], "summary": s["summary"],
+             "title": ((s["plan"] or {}).get("passage") or {}).get("title")}
+            for s in db.sessions() if s["summary"]]
 
 
 @router.post("/sessions")
-def start():                       # sync: reads Anki, and the warm-up picks call the scheduler
+def start():                       # sync: refreshes the known set from Anki
     if not learner.profile():
         return JSONResponse({"error": "no learner profile yet: build it from Anki in Settings"}, status_code=409)
-    client, model = _llm()
-    tts_up = tts.voicevox_up() or tts.engine_up("aivis")
-    return service.new_session(client, model, asr_up=stt.available(), tts_up=tts_up, voices=_voices())
+    return service.new_session("daily")
 
 
 @router.get("/sessions/{sid}")
@@ -55,52 +70,23 @@ def action(sid: int, body: dict = Body(...)):
     if not service.view(sid):
         return _missing(sid)
     try:
-        return service.act(sid, body.get("action", ""))
+        v = service.act(sid, body.get("action", ""))
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
+    if v["state"]["phase"] in ("done", "aborted"):
+        refill_soon()              # replace what this session used
+    return v
 
 
-@router.post("/sessions/{sid}/failure")
-def failure(sid: int, body: dict = Body(...)):
-    """The client couldn't use a subsystem (the voice engine didn't play)."""
-    return service.report_failure(sid, body.get("subsystem", "tts"), body.get("detail", ""))
+@router.post("/sessions/{sid}/warmup")
+def warmup(sid: int, index: int = Form(...), prompt_end: float = Form(...), marked_ok: bool = Form(...),
+           audio: UploadFile | None = File(None)):
+    return service.warmup_answer(sid, index, prompt_end, audio.file.read() if audio else None, marked_ok)
 
 
-@router.post("/sessions/{sid}/drill")
-def drill(sid: int, index: int = Form(...), prompt_end: float = Form(...),
-          audio: UploadFile | None = File(None), onset_s: float | None = Form(None),
-          correct: bool | None = Form(None)):
-    data = audio.file.read() if audio else None
-    return service.drill(sid, index, prompt_end, data, onset_s, correct)
-
-
-@router.post("/sessions/{sid}/present")
-def present(sid: int):
-    return service.present(sid)
-
-
-@router.post("/sessions/{sid}/read")
-def read(sid: int, body: dict = Body(...)):
-    return service.read_done(sid, body["displayed_ts"], body["done_ts"])
-
-
-@router.post("/sessions/{sid}/answer")
-def answer(sid: int, body: dict = Body(...)):
-    return service.answer(sid, body["index"], body["choice"], body["prompt_end"], body["onset"])
-
-
-@router.post("/sessions/{sid}/retell")
-def retell(sid: int, audio: UploadFile = File(...), prompt_end: float = Form(...)):
+@router.post("/sessions/{sid}/delivery")
+def delivery(sid: int, audio: UploadFile = File(...)):
     try:
-        return service.retell(sid, audio.file.read(), prompt_end)
-    except ValueError as e:
-        return JSONResponse({"error": str(e)}, status_code=409)
-
-
-@router.post("/sessions/{sid}/exchange")
-def exchange(sid: int, audio: UploadFile = File(...), prompt_end: float = Form(...)):
-    client, model = _llm()
-    try:
-        return service.exchange(sid, audio.file.read(), prompt_end, client, model)
+        return service.delivery(sid, audio.file.read())
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=409)

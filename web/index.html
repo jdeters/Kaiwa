@@ -8,7 +8,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Kaiwa">
-<title>Kaiwa 会話 — Japanese Tutor</title>
+<title>Kaiwa 会話 — Japanese speaking fluency</title>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="manifest" href="/static/manifest.json">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
@@ -19,7 +19,6 @@
   <nav id="sidebar">
     <div class="logo"><svg class="icon logo-icon"><use href="/static/icons.svg#messages-square"/></svg> <span>Kaiwa</span><small>会話</small></div>
     <button class="nav-btn active" data-view="home"><svg class="icon"><use href="/static/icons.svg#house"/></svg><em>Home</em></button>
-    <button class="nav-btn" data-view="dict"><svg class="icon"><use href="/static/icons.svg#languages"/></svg><em>Dictionary</em></button>
     <button class="nav-btn" data-view="progress"><svg class="icon"><use href="/static/icons.svg#trending-up"/></svg><em>Progress</em></button>
     <button class="nav-btn" data-view="settings"><svg class="icon"><use href="/static/icons.svg#settings"/></svg><em>Settings</em></button>
     <div id="health" class="health"></div>
@@ -31,42 +30,25 @@
       <header class="home-head">
         <div>
           <h1 id="greeting">こんにちは！</h1>
-          <p id="home-sub" class="sub">Ready to practice some Japanese?</p>
+          <p class="sub">Japanese you already know, faster and smoother.</p>
         </div>
-        <div class="chips" id="home-stats"></div>
       </header>
       <div id="setup-banner" class="setup-banner hidden"></div>
-
       <div class="mode-card fluency" id="card-fluency">
         <svg class="icon mode-icon"><use href="/static/icons.svg#timer"/></svg>
-        <div><h3>Fluency session <small>~12 min</small></h3>
-        <p>Only what you already know, faster: a quick drill, a scene to listen to, questions, three timed retellings, and a short chat.</p></div>
+        <div><h3>Today's session <small>~10 min</small></h3>
+        <p>A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three
+          listeners, each time with less time.</p></div>
       </div>
-
-      <div class="mode-cards">
-        <div class="mode-card practice" id="card-practice">
-          <svg class="icon mode-icon"><use href="/static/icons.svg#target"/></svg>
-          <h3>Practice</h3><p>A scene built around words and grammar you know but rarely say.</p>
-        </div>
-        <div class="mode-card free" id="card-free">
-          <svg class="icon mode-icon"><use href="/static/icons.svg#message-circle"/></svg>
-          <h3>Free Chat</h3><p>Talk about anything — type, or tap the mic and speak.</p>
-        </div>
-        <div class="mode-card custom" id="card-custom">
-          <svg class="icon mode-icon"><use href="/static/icons.svg#drama"/></svg>
-          <h3>Custom Roleplay</h3><p>Invent your own scene — any role, any place.</p>
-        </div>
-      </div>
-
-      <h2 class="sect"><svg class="icon sect-icon"><use href="/static/icons.svg#clapperboard"/></svg> Roleplay Scenarios</h2>
-      <div id="scenario-cats"></div>
+      <div id="home-stock" class="sub home-stock"></div>
+      <div id="home-last"></div>
     </section>
 
-    <!-- FLUENCY SESSION (R6) -->
+    <!-- SESSION -->
     <section id="view-fluency" class="view hidden">
       <header class="chat-head">
         <button id="flu-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
-        <div class="chat-title"><h2>Fluency session</h2><div id="flu-steps" class="flu-steps"></div></div>
+        <div class="chat-title"><h2>Today's session</h2><div id="flu-steps" class="flu-steps"></div></div>
         <div class="chat-tools">
           <span id="flu-level" class="flu-level" title="Microphone level"><span></span></span>
           <label class="mini-toggle"><input type="checkbox" id="flu-furigana" checked><span>ふりがな</span></label>
@@ -78,53 +60,13 @@
       <div id="flu-body" class="flu-body"></div>
     </section>
 
-    <!-- CHAT -->
-    <section id="view-chat" class="view hidden">
-      <header class="chat-head">
-        <button id="chat-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
-        <div class="chat-title"><h2 id="chat-title">Free Chat</h2><small id="chat-sub"></small></div>
-        <div class="chat-tools">
-          <label class="mini-toggle"><input type="checkbox" id="tgl-furigana" checked><span>ふりがな</span></label>
-          <label class="mini-toggle"><input type="checkbox" id="tgl-romaji"><span>romaji</span></label>
-          <button id="end-session" class="btn danger small">End & Review</button>
-        </div>
-      </header>
-      <div id="messages"></div>
-      <div id="hints" class="hints hidden"></div>
-      <div id="kanji-bar" class="kanji-bar hidden" title="Kanji you've learned — Tab takes the first"></div>
-      <div id="voice-bar" class="voice-bar hidden"><svg class="icon"><use href="/static/icons.svg#mic"/></svg> <span id="voice-status"></span></div>
-      <footer class="composer">
-        <button id="hint-btn" class="icon-btn big" title="Suggest replies"><svg class="icon"><use href="/static/icons.svg#lightbulb"/></svg></button>
-        <button id="mic-btn" class="icon-btn big mic" title="Speak — your words go in the text box to check and send"><svg class="icon"><use href="/static/icons.svg#mic"/></svg></button>
-        <button id="kana-btn" class="icon-btn big kana-btn" type="button">あ</button>
-        <input id="chat-input" type="text" placeholder="Type in Japanese (or English)…" autocomplete="off"
-               autocapitalize="off" autocorrect="off" spellcheck="false">
-        <button id="send-btn" class="icon-btn big send" title="Send"><svg class="icon"><use href="/static/icons.svg#send-horizontal"/></svg></button>
-      </footer>
-    </section>
-
-
-
-
-    <!-- DICTIONARY -->
-    <section id="view-dict" class="view hidden">
-      <h1><svg class="icon h1-icon"><use href="/static/icons.svg#languages"/></svg> Dictionary</h1>
-      <p class="sub">Search the built-in Japanese–English dictionary — works fully offline.</p>
-      <input id="dict-search" type="search" placeholder="Type Japanese (寿司, たべる) or English (sushi)…" autocomplete="off">
-      <div id="dict-results"></div>
-    </section>
-
     <!-- PROGRESS -->
     <section id="view-progress" class="view hidden">
       <h1><svg class="icon h1-icon"><use href="/static/icons.svg#trending-up"/></svg> Progress</h1>
-      <div id="progress-stats" class="stat-grid"></div>
-      <h2 class="sect">Speaking</h2>
-      <p class="sub">What you've said in conversations, typed or spoken, on your own — not echoed from your partner or taken from a hint.</p>
-      <div id="speaking"></div>
-      <h2 class="sect">Recent sessions</h2>
-      <div id="recent-sessions"></div>
-      <h2 class="sect">Mistake patterns</h2>
-      <div id="mistake-cats"></div>
+      <p class="sub">Real progress is measured on stories you've never practised, in a probe every 14 days
+        (coming soon). Until then, here are your recent sessions: the change from your first to your third
+        telling is practice gain, not progress.</p>
+      <div id="progress-sessions"></div>
     </section>
 
     <!-- SETTINGS -->
@@ -134,7 +76,6 @@
         <div class="card">
           <h3><svg class="icon"><use href="/static/icons.svg#user-round"/></svg> You</h3>
           <label>Name <input id="set-name" type="text" placeholder="Your name"></label>
-          <label>Interests <input id="set-interests" type="text" placeholder="anime, cooking, travel…"></label>
           <p class="sub"><b>What you know</b> (from Anki + your textbook): <span id="learner-status">…</span></p>
           <div class="anki-row">
             <button class="btn small" id="anki-sync" type="button"><svg class="icon"><use href="/static/icons.svg#layers"/></svg> Update from Anki</button>
@@ -152,13 +93,12 @@
               <button id="voice-preview" class="icon-btn" type="button" title="Hear this voice"><svg class="icon"><use href="/static/icons.svg#volume-2"/></svg></button>
             </div>
           </label>
-          <label>Speech speed <input id="set-speed" type="range" min="0.6" max="1.4" step="0.1"> <span id="speed-val"></span></label>
           <label>Expressiveness <input id="set-intonation" type="range" min="0.5" max="2" step="0.1"> <span id="intonation-val"></span></label>
           <p class="sub" id="aivis-hint">Want more emotional, anime-style voices? Install
             <a href="https://aivis-project.com/" target="_blank" rel="noopener">AivisSpeech</a>, add voices from AivisHub,
             and keep it running — Kaiwa detects it automatically and lists its voices above.</p>
-          <label class="row"><input type="checkbox" id="set-autoplay"> Auto-play tutor voice</label>
-          <label class="row"><input type="checkbox" id="set-autotranslate"> Auto-translate tutor messages</label>
+          <label class="row"><input type="checkbox" id="set-clips"> Keep up to 20 delivery recordings for checking the
+            pause measurements by hand (stored only on this computer; otherwise recordings are deleted after each session)</label>
           <button id="save-settings" class="btn primary">Save</button>
           <p id="settings-saved" class="saved hidden">Saved ✓</p>
         </div>
@@ -171,8 +111,7 @@
             </div>
           </div>
           <p class="sub">Choose the lessons you've studied in each textbook you use. Each lesson unlocks the
-            grammar it teaches (and its words); the partner only uses grammar that's on, and practice targets
-            come from it.</p>
+            grammar it teaches, 14 days after you choose it; practice material only uses grammar that's on.</p>
           <div id="g-list">
             <div id="g-books"></div>
             <p class="sub">Grammar points — turn off what isn't solid yet, or turn on what you've picked up
@@ -191,7 +130,7 @@
         </div>
         <div class="card">
           <h3><svg class="icon"><use href="/static/icons.svg#shield-alert"/></svg> Your data</h3>
-          <p class="sub" style="margin-bottom:12px">Your streak, sessions, and history live in one local file. Don't lose them to a broken laptop.</p>
+          <p class="sub" style="margin-bottom:12px">Your practice record lives in one local file. Don't lose it to a broken laptop.</p>
           <label>Automatic backup
             <select id="set-backup-freq">
               <option value="off">Off</option>
@@ -217,55 +156,18 @@
   </main>
 </div>
 
-<!-- Word popup -->
-<div id="word-pop" class="popup hidden"><div class="popup-inner" id="word-pop-inner"></div></div>
-<!-- Resume-session pill: an active chat survives tab switches -->
-<button id="resume-pill" class="resume-pill hidden">
-  <svg class="icon"><use href="/static/icons.svg#message-circle"/></svg>
-  <span id="resume-title">Back to session</span>
-</button>
-<!-- Switch-session confirm modal -->
-<div id="switch-modal" class="modal hidden">
-  <div class="modal-inner">
-    <h2><svg class="icon"><use href="/static/icons.svg#messages-square"/></svg> Finish current session?</h2>
-    <p class="sub">You're still in &ldquo;<span id="switch-title"></span>&rdquo;. Get your session report before starting the new one?</p>
-    <div class="modal-btns">
-      <button class="btn" id="switch-cancel">Keep talking</button>
-      <button class="btn" id="switch-skip">Start new</button>
-      <button class="btn primary" id="switch-report">Report &amp; finish</button>
-    </div>
-  </div>
-</div>
-<!-- Custom roleplay modal -->
-<div id="custom-modal" class="modal hidden">
-  <div class="modal-inner">
-    <h2><svg class="icon"><use href="/static/icons.svg#drama"/></svg> Custom Roleplay</h2>
-    <label>Scene title <input id="cr-title" placeholder="Buying a katana in Kyoto"></label>
-    <label>The AI plays… <input id="cr-ai" placeholder="a grumpy sword shop owner"></label>
-    <label>You play… <input id="cr-user" placeholder="a tourist who knows nothing about swords"></label>
-    <label>Setting <input id="cr-setting" placeholder="an old sword shop in a Kyoto alley"></label>
-    <label>Goal <input id="cr-desc" placeholder="negotiate a price and learn sword words"></label>
-    <div class="modal-btns"><button class="btn" id="cr-cancel">Cancel</button><button class="btn primary" id="cr-start">Start scene ➤</button></div>
-  </div>
-</div>
-<!-- Summary modal -->
-<div id="summary-modal" class="modal hidden"><div class="modal-inner" id="summary-inner"></div></div>
 <!-- Onboarding modal -->
 <div id="onboard-modal" class="modal hidden">
   <div class="modal-inner">
     <h2>ようこそ！ Welcome to Kaiwa <svg class="icon accent"><use href="/static/icons.svg#flower-2"/></svg></h2>
-    <p class="sub">Your conversation partner only uses words and grammar you've learned (from Anki and your textbook). Two quick questions:</p>
+    <p class="sub">Kaiwa makes the Japanese you already know (from Anki and your textbook) come out faster
+      and smoother, by speaking it every day.</p>
     <label>What should Kaiwa call you? <input id="ob-name" placeholder="Your name"></label>
-    <label>Interests (helps pick topics) <input id="ob-interests" placeholder="anime, cooking, football…"></label>
     <div class="modal-btns"><button class="btn primary" id="ob-start">はじめましょう！ Let's go ➤</button></div>
   </div>
 </div>
 
-<!-- print-only session report (filled by printSessionReport) -->
-<div id="print-report"></div>
-
 <script src="/static/qrcode.js"></script>
-<script src="/static/wanakana.min.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/fluency.js"></script>
 </body>

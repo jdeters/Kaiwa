@@ -1,4 +1,5 @@
-"""Fluency-practice tests (FLUENCY.md), by requirement.
+"""Fluency-practice tests (FLUENCY.md): known material, the validation gate,
+content generation, the speaking schedule, measurement, the session.
 
 Run: .venv/bin/python -m pytest tests/
 """
@@ -24,23 +25,20 @@ def card(**kw):
             "last_review": NOW, **kw}
 
 
-# ---------------------------------------------------------------- R1 config
+# ---------------------------------------------------------------- config
 
-SPEC_KEYS = {   # §5 of the spec, plus word_min_retrievability (R1 threshold basis)
+CONFIG_KEYS = {   # the defaults the plan and FLUENCY.md describe
     "word_min_stability_days": 21, "word_min_interval_days": 21, "word_max_lapses": 4,
-    "grammar_min_days_since_chapter": 14, "scene_target_words": 5, "scene_target_grammar": 2,
-    "max_repair_attempts": 3, "max_regenerations": 2, "pause_min_ms": 250, "comprehension_gate": 0.8,
-    "latency_window": 10, "cv_min_obs": 5, "slowness_cap": 2.0, "staleness_days": 7,
-    "w_slow": 1.0, "w_var": 1.0, "w_stale": 0.5, "w_new": 1.5, "w_error": 1.0,
-    "automatized_cv": 0.2, "automatized_damping": 0.25, "retell_limits_s": [90, 60, 45],
-    "playback_rate_initial": 0.9, "playback_rate_step": 0.05, "playback_rate_min": 0.8,
-    "playback_rate_max": 1.3, "setting_repeat_prob": 0.6, "max_corrections_per_turn": 1,
-    "word_min_retrievability": 0.9, "word_requires_anki_card": True,
+    "word_min_retrievability": 0.9, "word_requires_anki_card": True, "grammar_min_days_since_chapter": 14,
+    "max_repair_attempts": 3, "max_regenerations": 2, "pause_min_ms": 250, "stall_ms": 250,
+    "warmup_s": 120, "plan_s": 60, "delivery_ratios": [1.0, 0.75, 0.5],
+    "first_delivery_initial_s": 60, "first_delivery_min_s": 45, "first_delivery_max_s": 180,
+    "first_delivery_step_s": 15, "calibration_clips_max": 20, "passages_in_stock": 7,
 }
 
 
-def test_config_has_every_spec_key_with_its_default():
-    for key, value in SPEC_KEYS.items():
+def test_config_has_every_key_with_its_default():
+    for key, value in CONFIG_KEYS.items():
         assert CFG[key] == value, key
 
 
@@ -298,145 +296,7 @@ def test_kanji_homophones_of_known_words_fail():
     assert not validator.validate("殺ります。", p).ok             # sounds like やる; another word
 
 
-# ---------------------------------------------------------------- R2 repair loop (mocked LLM)
-
-from server.fluency import scene as S                         # noqa: E402
-
-GOOD = {"title": "t", "lines": [{"speaker": "A", "japanese": "昨日、友達と映画を見ました。", "reading": "", "english": ""},
-                                {"speaker": "B", "japanese": "本を読みました。", "reading": "", "english": ""}]}
-BAD = {"title": "t", "lines": [{"speaker": "A", "japanese": "雑誌を読みました。", "reading": "", "english": ""}]}
-NO_TARGET = {"title": "t", "lines": [{"speaker": "A", "japanese": "本を読みました。", "reading": "", "english": ""}]}
-TARGETS = [{"kind": "word", "item": "映画", "label": "映画"}]
-
-
-def _drafter(*scenes):
-    """A fake LLM returning the given scenes in turn (then the last one forever)."""
-    calls = []
-    def draft(messages):
-        calls.append(list(messages))   # a copy: the loop extends its list
-        return scenes[min(len(calls) - 1, len(scenes) - 1)]
-    return draft, calls
-
-
-def _run(draft, cached=()):
-    logs = []
-    out = S.generate_scene(draft, _scene_profile(), TARGETS, CFG, setting="a café", concepts=CONCEPTS,
-                           cached=list(cached), log=logs.append)
-    return out, logs
-
-
-def test_repair_loop_passes_after_n_failures_and_sends_the_failures_back():
-    draft, calls = _drafter(BAD, BAD, GOOD)
-    out, logs = _run(draft)
-    assert out["status"] == "ok" and len(calls) == 3
-    assert "雑誌" in calls[1][-1]["content"]                 # the repair names the failing word
-    assert logs[0]["drafts"] == 3 and not logs[0]["first_pass"] and logs[0]["status"] == "ok"
-
-
-def test_repair_loop_is_bounded_then_falls_back_to_a_cached_scene():
-    draft, calls = _drafter(BAD)
-    out, logs = _run(draft, cached=[{**GOOD, "id": 7, "cast": []}])
-    bound = (CFG["max_repair_attempts"] + 1) * (CFG["max_regenerations"] + 1)
-    assert len(calls) == bound
-    assert sum(1 for m in calls if len(m) == 1) == CFG["max_regenerations"] + 1   # fresh starts
-    assert out["status"] == "fallback" and out["id"] == 7 and logs[0]["status"] == "fallback"
-
-
-def test_all_attempts_failing_without_cache_returns_none_and_logs_failure():
-    draft, calls = _drafter(BAD)
-    out, logs = _run(draft)
-    assert out is None and logs[0]["status"] == "failed" and len(logs[0]["failures"]) == len(calls)
-
-
-def test_missing_target_is_retried_then_accepted_and_logged():
-    draft, calls = _drafter(NO_TARGET)
-    out, logs = _run(draft)
-    assert len(calls) == CFG["max_repair_attempts"] + 1
-    assert out["status"] == "missed_targets" and out["missed"] == ["映画"]
-    assert logs[0]["first_pass"]                              # it validated; only the target was missing
-
-
-def test_first_draft_passing_is_first_pass():
-    draft, calls = _drafter(GOOD)
-    out, logs = _run(draft)
-    assert out["status"] == "ok" and out["targets"] == ["映画"] and len(calls) == 1
-    assert logs[0]["first_pass"] and logs[0]["drafts"] == 1
-
-
-# ---------------------------------------------------------------- R3 events
-
-import sqlite3                                                   # noqa: E402
-
-from server import db                                            # noqa: E402
-from server.fluency import events as EV                          # noqa: E402
-
-
-@pytest.fixture
-def temp_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "kaiwa.db"))
-    db.init()
-    return tmp_path / "kaiwa.db"
-
-
-def _tables(path) -> set:
-    with sqlite3.connect(path) as c:
-        return {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-
-
-def test_schema_migration_adds_event_tables_to_an_old_database(tmp_path, monkeypatch):
-    path = tmp_path / "old.db"
-    with sqlite3.connect(path) as c:      # a database from before R3
-        c.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, mode TEXT, scenario_id TEXT, scenario TEXT,"
-                  " started_at REAL, ended_at REAL, summary TEXT)")
-        c.execute("INSERT INTO sessions (mode, started_at) VALUES ('free_chat', 1)")
-    monkeypatch.setattr(db, "DB_PATH", str(path))
-    db.init()
-    assert {"exposure_events", "response_events", "gloss_events"} <= _tables(path)
-    with sqlite3.connect(path) as c:
-        assert c.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1     # data kept
-
-
-def test_presenting_a_scene_creates_exposures_and_zero_responses(temp_db):
-    events = EV.present_scene(1, {**GOOD, "id": 5}, _scene_profile(), db.add_exposures, now=NOW)
-    stored = db.fluency_events()
-    assert stored and all(isinstance(e, EV.ExposureEvent) for e in stored)
-    assert not [e for e in stored if isinstance(e, EV.ResponseEvent)]
-    items = {e.item_id for e in stored}
-    assert {"映画", "友達", "verb.mashita", "particle.to.with"} <= items      # words and grammar
-    assert all(e.scene_id == 5 and e.timestamp == NOW for e in events)
-
-
-def test_response_event_latency_and_task_type(temp_db):
-    r = EV.response(1, "warmup_drill", prompt_end_ts=100.0, response_onset_ts=100.85,
-                    item_id="映画", correct=True, playback_rate=0.9)
-    assert r.latency_ms == 850
-    db.add_response(r)
-    assert db.fluency_events() == [r]
-    with pytest.raises(ValueError):
-        EV.response(1, "flashcard", 0.0, 1.0)
-
-
-def test_latency_stats_ignore_exposures_and_unusable_responses():
-    events = [
-        EV.ExposureEvent(1, 5, "映画", 50.0),
-        EV.response(1, "warmup_drill", 100.0, 100.9, item_id="映画", correct=True),
-        EV.response(1, "warmup_drill", 200.0, 200.7, item_id="映画", correct=True),
-        EV.response(1, "warmup_drill", 300.0, 303.0, item_id="映画", correct=False),   # wrong: no latency
-        EV.response(1, "retell", 400.0, 401.0),                                        # no item
-        EV.response(1, "comprehension_q", 500.0, 501.2, item_id="本", correct=None),   # not judged
-    ]
-    assert EV.latency_samples(events, window=10) == {"映画": [900, 700]}
-    assert EV.latency_samples(events, window=1) == {"映画": [700]}
-    seen = EV.last_seen(events + [EV.ExposureEvent(2, 6, "本", 900.0)])
-    assert seen["映画"] == 303.0 and seen["本"] == 900.0      # exposures count for recency only
-
-
-def test_gloss_lookups_are_stored_as_bug_reports(temp_db):
-    db.add_gloss(EV.GlossEvent(1, 5, "雑誌", NOW))
-    assert [(g["token"], g["scene_id"]) for g in db.gloss_events()] == [("雑誌", 5)]
-
-
-# ---------------------------------------------------------------- R4 metrics
+# ---------------------------------------------------------------- measurement
 
 from server.fluency import metrics as M                          # noqa: E402
 
@@ -474,50 +334,6 @@ def test_clause_boundary_heuristic(text, k, boundary):
     assert M.is_clause_boundary(toks, len(toks) + k) is boundary
 
 
-FIXTURE_WORDS = [   # hand-timed; expected values worked out by hand in the comments
-    {"word": "今日は", "start": 0.00, "end": 0.50},      # キョウワ 3
-    {"word": "会社に", "start": 0.55, "end": 1.10},      # カイシャニ 4   (50 ms gap: not a pause)
-    {"word": "行きました。", "start": 1.10, "end": 1.90},  # イキマシタ 5
-    {"word": "えーと", "start": 2.40, "end": 2.80},      # エート 3, filler (500 ms pause, at a boundary)
-    {"word": "電車で", "start": 3.10, "end": 3.60},      # デンシャデ 4  (300 ms pause, mid-clause)
-    {"word": "行きます。", "start": 3.60, "end": 4.20},    # イキマス 4
-]
-
-
-def test_speaking_metrics_on_a_hand_verified_fixture():
-    m = M.speaking_metrics(FIXTURE_WORDS, CFG["pause_min_ms"])
-    assert m["morae"] == 23
-    assert m["speaking_time_s"] == 4.2
-    assert m["speech_rate"] == pytest.approx(23 / 4.2, abs=1e-3)            # 5.476
-    assert m["articulation_rate"] == pytest.approx(23 / 3.4, abs=1e-3)      # 6.765
-    assert m["silent_pause_count"] == 2
-    assert m["mean_pause_ms"] == 400.0
-    assert m["mid_clause_pause_ratio"] == 0.5
-    assert m["mean_length_of_run"] == pytest.approx(23 / 3, abs=1e-3)       # runs 12, 3, 8
-    assert m["filled_pause_count"] == 1 and m["filled_pauses_reliable"] is False
-
-
-def test_speaking_metrics_of_silence_and_fillers():
-    assert M.speaking_metrics([], 250)["speech_rate"] is None
-    words = [{"word": "あの人は", "start": 0.0, "end": 0.6}, {"word": "その", "start": 1.0, "end": 1.3},
-             {"word": "えっと", "start": 1.3, "end": 1.6}]
-    assert M.speaking_metrics(words, 250)["filled_pause_count"] == 2      # その, えっと; not あの人
-
-
-def test_receptive_metrics():
-    assert M.reading_rate("今日は会社に行きました。", 10.0, 14.0) == 3.0
-    trials = [(0.9, True), (0.9, True), (1.0, True), (1.0, False), (1.0, True), (1.1, False)]
-    assert M.listening_rate_threshold(trials, CFG["comprehension_gate"]) == 0.9   # 1.0 is 2/3 < 0.8
-    assert M.listening_rate_threshold([(1.0, False)], 0.8) is None
-
-
-def test_metrics_are_stored_per_attempt(temp_db):
-    for n, rate in enumerate([3.1, 3.4, 3.6], 1):
-        db.add_attempt(1, "retell", n, {"speech_rate": rate}, scene_id=5, transcript="…")
-    got = db.attempts(session_id=1, task_type="retell")
-    assert [(a["attempt"], a["metrics"]["speech_rate"]) for a in got] == [(1, 3.1), (2, 3.4), (3, 3.6)]
-
-
 def test_vad_refinement_recovers_real_pauses():
     # Whisper's own timestamps from a synthesized recording (fixture): the true
     # pause after 見ました。 ran 2.88→3.73 s, but Whisper stretched the word to
@@ -533,232 +349,13 @@ def test_vad_refinement_recovers_real_pauses():
     refined = M.refine_with_vad(words, vad)
     assert refined[0]["start"] == 0.544 and refined[-1]["end"] == 5.088       # speech, not silence
     assert (refined[9]["end"], refined[10]["start"]) == (2.944, 3.744)        # the real pause
-    m = M.speaking_metrics(refined, CFG["pause_min_ms"])
-    assert m["silent_pause_count"] == 2 and m["mean_pause_ms"] == pytest.approx(656, abs=1)
-    assert m["mid_clause_pause_ratio"] == 0.0                                  # after 、 and 。
+    m = M.delivery_metrics(vad, refined, None, CFG["pause_min_ms"])
+    assert m["pause_count"] == 2 and m["mean_pause_ms"] == pytest.approx(656, abs=1)
+    assert m["mid_clause_pauses_per_min"] == 0.0                               # after 、 and 。
     assert M.refine_with_vad(words, []) == words                               # no VAD: unchanged
 
 
-# ---------------------------------------------------------------- R5 scheduler
-
-import random as _random                                        # noqa: E402
-
-from server.fluency import scheduler as R                        # noqa: E402
-
-
-def stats(**kw):
-    return R.ItemStats(**{"item_id": "x", "kind": "word", **kw})
-
-
-def test_priority_terms_one_at_a_time():
-    base = dict(n=4, mean_lat=1000.0, cv=0.0, baseline=1000.0, days_since=0.0)   # n<5: not automatized
-    assert R.priority(stats(**base), CFG) == 0.0                                   # nothing to gain
-    assert R.priority(stats(**{**base, "mean_lat": 1500.0}), CFG) == pytest.approx(0.5)   # slowness 0.5
-    assert R.priority(stats(**{**base, "mean_lat": 9000.0}), CFG) == pytest.approx(2.0)   # capped
-    assert R.priority(stats(**{**base, "mean_lat": 500.0}), CFG) == 0.0            # faster: no credit
-    assert R.priority(stats(**{**base, "cv": 0.3}), CFG) == pytest.approx(0.3)     # variability
-    assert R.priority(stats(**{**base, "days_since": 3.5}), CFG) == pytest.approx(0.25)   # 0.5 × 3.5/7
-    assert R.priority(stats(**{**base, "days_since": 30}), CFG) == pytest.approx(0.5)     # staleness ≤ 1
-    assert R.priority(stats(**{**base, "error": True}), CFG) == pytest.approx(1.0)        # w_error
-
-
-def test_new_item_priority_is_novelty_plus_staleness_plus_typical_cv():
-    assert R.priority(stats(n=0, cv=0.2, days_since=None), CFG) == pytest.approx(1.5 + 0.5 + 0.2)
-
-
-def test_automatized_items_are_damped_not_dropped():
-    s = stats(n=8, mean_lat=900.0, cv=0.15, baseline=1000.0, days_since=7)
-    assert R.automatized(s, CFG)
-    assert R.priority(s, CFG) == pytest.approx((0.15 + 0.5) * 0.25)
-    assert not R.automatized(stats(n=8, mean_lat=900.0, cv=0.25, baseline=1000.0), CFG)   # too variable
-    assert not R.automatized(stats(n=4, mean_lat=900.0, cv=0.1, baseline=1000.0), CFG)    # too few
-
-
-def _drills(item, lats, t0, correct=True, task="warmup_drill"):
-    return [EV.response(1, task, t0 + k, t0 + k + lat / 1000, item_id=item, correct=correct)
-            for k, lat in enumerate(lats)]
-
-
-def test_item_stats_fallback_cv_for_few_observations():
-    events = (_drills("a", [800, 1000, 1200, 900, 1100], 0) + _drills("b", [600, 600, 600, 600, 900], 100)
-              + _drills("c", [700, 2000], 200))
-    s = R.item_stats(events, {"a": "word", "b": "word", "c": "word", "d": "word"}, CFG, now=1000)
-    own_a, own_b = s["a"].cv, s["b"].cv
-    assert s["c"].n == 2 and s["c"].cv == pytest.approx((own_a + own_b) / 2)   # median of a and b
-    assert s["d"].n == 0 and s["d"].cv == pytest.approx((own_a + own_b) / 2)
-    assert s["a"].baseline == pytest.approx(statistics_median([1000, 660, 1350]))
-
-
-def statistics_median(xs):
-    import statistics
-    return statistics.median(xs)
-
-
-def test_exposures_feed_recency_only_and_errors_flag_until_corrected():
-    events = [EV.ExposureEvent(1, 5, "a", 0.0)] + _drills("b", [800], 0.0, correct=False)
-    s = R.item_stats(events, {"a": "word", "b": "word"}, CFG, now=2 * R.DAY)
-    assert s["a"].n == 0 and s["a"].days_since == pytest.approx(2.0)
-    assert s["b"].error and s["b"].n == 0
-    s = R.item_stats(events + _drills("b", [700], 10.0), {"b": "word"}, CFG, now=2 * R.DAY)
-    assert not s["b"].error and s["b"].n == 1
-
-
-def test_ties_are_ordered_by_item_id():
-    same = {k: stats(item_id=k, n=0, cv=0.0) for k in ("c", "a", "b")}
-    assert R.rank(same, CFG) == ["a", "b", "c"]
-
-
-def test_pick_samples_the_top_of_the_queue_in_rank_order():
-    st = {f"w{k:02}": stats(item_id=f"w{k:02}", n=5, mean_lat=1000.0 + k * 100, cv=0.0,
-                            baseline=1000.0, days_since=0.0) for k in range(30)}
-    picked = R.pick(list(st), st, 3, CFG, _random.Random(1))
-    top = R.rank(st, CFG)[:3 * CFG["target_pool_factor"]]
-    assert len(picked) == 3 and set(picked) <= set(top) and picked == [x for x in top if x in picked]
-
-
-def test_simulated_power_law_practice_lowers_priority():
-    """Item 'p' is drilled daily; its latency follows the power law of practice
-    (L = 600 + 1800·k^-0.7, ±5% noise). Four background items sit at ~700 ms;
-    'u' is never practiced. p's priority should fall and stay below u's."""
-    rng = _random.Random(7)
-    events, k, history = [], 0, []
-    items = {"p": "word", "u": "word", **{f"bg{i}": "word" for i in range(4)}}
-    for day in range(12):
-        t0 = day * R.DAY
-        lats = []
-        for _ in range(5):
-            k += 1
-            lats.append((600 + 1800 * k ** -0.7) * rng.uniform(0.95, 1.05))
-        events += _drills("p", lats, t0)
-        for i in range(4):
-            events += _drills(f"bg{i}", [700 * rng.uniform(0.97, 1.03) for _ in range(5)], t0 + 100)
-        s = R.item_stats(events, items, CFG, now=t0 + 3600)
-        history.append(R.priority(s["p"], CFG))
-        assert R.priority(s["u"], CFG) > history[-1]
-    assert history[0] > history[5] > history[-1]
-    assert history[-1] < 0.5 * history[0]
-
-
-# ---------------------------------------------------------------- R6 session state machine
-
-from server.fluency import session as SS                        # noqa: E402
-
-
-def _walk(s, *actions):
-    for a in actions:
-        s = SS.advance(s, a, CFG)
-    return s
-
-
-def test_session_runs_every_phase_in_order():
-    s = SS.start(SS.PHASES)
-    seen = [s.phase]
-    while not s.finished:
-        s = SS.advance(s, "complete", CFG)
-        seen.append(s.phase)
-    retells, turns = len(CFG["retell_limits_s"]), CFG["exchange_turns"]
-    assert seen == (["warmup", "listening", "comprehension"] + ["retell"] * retells
-                    + ["exchange"] * turns + ["done"])
-    assert s.retell == retells and s.turn == turns
-
-
-def test_retell_attempts_have_shrinking_hard_limits():
-    s = _walk(SS.start(SS.PHASES), "complete", "complete", "complete")
-    limits = []
-    while s.phase == "retell":
-        limits.append(SS.retell_limit(s, CFG))
-        s = SS.advance(s, "complete", CFG)
-    assert limits == CFG["retell_limits_s"] == [90, 60, 45]
-
-
-@pytest.mark.parametrize("phase,after", [("warmup", "listening"), ("listening", "comprehension"),
-                                         ("comprehension", "retell"), ("retell", "exchange"),
-                                         ("exchange", "done")])
-def test_skip_leaves_the_whole_phase(phase, after):
-    s = SS.start(SS.PHASES)
-    while s.phase != phase:
-        s = SS.advance(s, "complete", CFG)
-    if phase in ("retell", "exchange"):
-        s = SS.advance(s, "complete", CFG)          # mid-phase: the rest is skipped too
-        assert s.phase == phase
-    s = SS.advance(s, "skip", CFG)
-    assert s.phase == after and s.skipped == [phase]
-
-
-@pytest.mark.parametrize("phase", SS.PHASES)
-def test_abort_from_any_phase_ends_the_session(phase):
-    s = SS.start(SS.PHASES)
-    while s.phase != phase:
-        s = SS.advance(s, "complete", CFG)
-    s = SS.advance(s, "abort", CFG)
-    assert s.phase == "aborted" and s.finished
-
-
-def test_finished_sessions_and_unknown_actions_are_refused():
-    with pytest.raises(ValueError):
-        SS.advance(SS.start(SS.PHASES), "jump", CFG)
-    for final in (_walk(SS.start(SS.PHASES), "abort"), SS.start(())):
-        assert final.finished
-        with pytest.raises(ValueError):
-            SS.advance(final, "complete", CFG)
-
-
-def test_state_round_trips_through_json():
-    import json
-    s = _walk(SS.start(SS.PHASES), "complete", "skip", "complete")
-    assert SS.SessionState.from_dict(json.loads(json.dumps(s.to_dict()))) == s
-
-
-def test_unavailable_phases_are_passed_over():
-    s = SS.start(["warmup", "retell"])
-    assert _walk(s, "complete").phase == "retell"
-    assert SS.start(["listening"]).phase == "listening"
-
-
-def test_degrading_drops_impossible_phases_and_logs_the_subsystem():
-    s = _walk(SS.start(SS.PHASES), "complete")                       # listening
-    s = SS.degrade(s, "llm", "no scene", drop=("listening", "comprehension", "retell", "exchange"))
-    assert s.phase == "done"
-    assert s.degraded == [{"subsystem": "llm", "phase": "listening", "detail": "no scene"}]
-    s = SS.degrade(SS.start(SS.PHASES), "tts", "voice engine down")  # nothing dropped: read instead
-    assert s.phase == "warmup" and s.available == list(SS.PHASES)
-    with pytest.raises(ValueError):
-        SS.degrade(s, "gpu")
-
-
-# ---------------------------------------------------------------- R6 playback ladder
-
-def test_playback_rate_goes_up_after_a_passing_session():
-    assert SS.next_playback_rate(0.9, 0.8, CFG) == 0.95          # the gate itself passes
-    assert SS.next_playback_rate(0.9, 1.0, CFG) == 0.95
-
-
-def test_playback_rate_goes_down_after_a_failing_session():
-    assert SS.next_playback_rate(0.9, 0.67, CFG) == 0.85
-
-
-def test_playback_rate_clamps_at_both_ends():
-    assert SS.next_playback_rate(1.3, 1.0, CFG) == 1.3
-    assert SS.next_playback_rate(1.28, 1.0, CFG) == 1.3
-    assert SS.next_playback_rate(0.8, 0.0, CFG) == 0.8
-    assert SS.next_playback_rate(0.82, 0.0, CFG) == 0.8
-
-
-def test_playback_rate_holds_without_answers():
-    assert SS.next_playback_rate(1.05, None, CFG) == 1.05
-
-
-def test_many_sessions_stay_on_the_ladder():
-    rate = CFG["playback_rate_initial"]
-    for acc in [1.0] * 20:
-        rate = SS.next_playback_rate(rate, acc, CFG)
-    assert rate == CFG["playback_rate_max"]
-    for acc in [0.0] * 20:
-        rate = SS.next_playback_rate(rate, acc, CFG)
-    assert rate == CFG["playback_rate_min"]
-
-
-# ---------------------------------------------------------------- R6 hard time limit
+# ---------------------------------------------------------------- hard time limit
 
 import io                                                       # noqa: E402
 import wave                                                     # noqa: E402
@@ -786,324 +383,437 @@ def test_recordings_are_cut_at_the_hard_limit():
     assert _duration(stt.clip(_wav(30), 45)) == 30                # shorter ones are untouched
 
 
-# ---------------------------------------------------------------- R6 tasks (mocked LLM)
+# ---------------------------------------------------------------- content: the gate (mocked LLM)
 
-from server.fluency import tasks as TK                          # noqa: E402
-
-T_WORD = {"kind": "word", "item": "映画", "label": "映画", "meaning": "movie"}
-T_GRAM = {"kind": "grammar", "item": "verb.mashita", "label": "～ました", "meaning": "did"}
-TASKS_OK = {
-    "questions": [
-        {"item": "映画", "question": "昨日、何を見ましたか。", "options": ["映画", "本", "友達"], "answer": 0},
-        {"item": "verb.mashita", "question": "Bさんは何をしましたか。",
-         "options": ["本を読みました", "映画を見ました", "友達と見ました"], "answer": 0}],
-    "drills": [{"item": "verb.mashita", "cue": "I read a book.", "answer": "本を読みました。"}],
-    "exchange": {"speaker": "A", "question": "昨日、何を読みましたか。"},
-}
+from server.fluency import content as C                         # noqa: E402
 
 
-def _task_profile():
-    words = [{"lemma": l, "reading": r, "meaning": m, "tier": "familiar", "source": "test", "lesson": None}
-             for l, r, m in [("友達", "ともだち", "friend"), ("映画", "えいが", "movie"), ("見る", "みる", "to see"),
-                             ("本", "ほん", "book"), ("読む", "よむ", "to read"), ("昨日", "きのう", "yesterday"),
-                             ("する", "する", "to do"), ("何", "なに", "what"), ("犬", "いぬ", "dog"),
-                             ("猫", "ねこ", "cat"), ("いい", "いい", "good")]]
+def _profile():
+    words = [{"lemma": l, "reading": r, "meaning": m, "tier": "familiar", "source": "test", "lesson": None,
+              "cards": [{"id": k}]}
+             for k, (l, r, m) in enumerate([("友達", "ともだち", "friend"), ("映画", "えいが", "movie"),
+                                            ("見る", "みる", "to see"), ("本", "ほん", "book"),
+                                            ("読む", "よむ", "to read"), ("昨日", "きのう", "yesterday"),
+                                            ("犬", "いぬ", "dog"), ("猫", "ねこ", "cat"),
+                                            ("願う", "ねがう", "to wish")])]
     return Profile({"textbook": "jfbp-r4-kana", "lesson": 10, "phrases": [], "words": words,
                     "grammar": sorted(grammar.concepts_through(grammar.load_textbook("jfbp-r4-kana"), 10))})
 
 
-def _check(tasks, targets=(T_WORD, T_GRAM)):
-    return TK.check_tasks(tasks, GOOD, _task_profile(), list(targets), set(), CONCEPTS, 3)
+W = lambda item: {"kind": "word", "item": item, "label": item, "meaning": ""}
+G_MASHITA = {"kind": "grammar", "item": "verb.mashita", "label": "～ました", "meaning": "did"}
+LINE = lambda j, e="It happened.": {"japanese": j, "reading": "", "english": e}
+GOOD_P = {"title": "A film", "lines": [LINE("昨日、友達と映画を見ました。"), LINE("本も読みました。")]}
+BAD_P = {"title": "A magazine", "lines": [LINE("雑誌を読みました。")]}
+POOL = [W("映画"), W("友達"), W("犬")]
 
 
-def test_valid_tasks_pass_whole():
-    ok, problems = _check(TASKS_OK)
-    assert [q["item"] for q in ok["questions"]] == ["映画", "verb.mashita"]
-    assert ok["drills"][0]["item"] == "verb.mashita" and ok["exchange"]["speaker"] == "A"
-    assert problems == []                          # two targets: two questions is all there can be
+def _drafter(*outs):
+    """A fake LLM returning the given drafts in turn (then the last one forever)."""
+    calls = []
+
+    def draft(messages):
+        calls.append(list(messages))          # a copy: the loop extends its list
+        return outs[min(len(calls) - 1, len(outs) - 1)]
+    return draft, calls
 
 
-def test_tasks_with_unknown_words_or_no_hinge_are_rejected():
-    import copy
-    bad = copy.deepcopy(TASKS_OK)
-    bad["questions"][0]["question"] = "昨日、何の雑誌を見ましたか。"            # unknown word
-    bad["questions"][1]["item"] = "映画"                                  # a second question on one item
-    bad["drills"][0]["answer"] = "本を読みます。"                           # doesn't use ～ました
-    bad["exchange"]["speaker"] = "C"                                       # not in the scene
-    ok, problems = _check(bad)
-    assert ok["questions"] == []
-    text = "\n".join(problems)
-    assert "雑誌" in text and "doesn't use ～ました" in text and "not one of the scene's characters" in text
-    assert ok["drills"] == [] and ok["exchange"] is None
+def test_one_unknown_word_fails_the_gate_and_cast_names_pass():
+    p = _profile()
+    assert [v for v in C.check_lines(["雑誌を読みました。"], p, CONCEPTS).violations if "雑誌" in v]
+    assert C.check_lines(["昨日、友達と映画を見ました。"], p, CONCEPTS).valid
+    assert C.check_lines(["田中さんは本を読みました。"], p, CONCEPTS, names={"田中"}).valid
 
 
-def test_a_question_must_hinge_on_its_item():
-    import copy
-    bad = copy.deepcopy(TASKS_OK)
-    bad["questions"][0] = {"item": "映画", "question": "Aさんは何をしましたか。",
-                           "options": ["本を読みました", "友達と見ました", "何もしません"], "answer": 1}
-    ok, problems = _check(bad)
-    assert any("neither the question nor the right answer uses 映画" in p for p in problems)
+def test_lines_must_use_enough_of_the_pool():
+    p = _profile()
+    ok = C.check_lines(["昨日、友達と映画を見ました。"], p, CONCEPTS, POOL, need=2)
+    assert not ok.short and [t["item"] for t in ok.used] == ["映画", "友達"]
+    short = C.check_lines(["本を読みました。"], p, CONCEPTS, POOL, need=2)
+    assert short.short == 2 and "2 more" in C.repair_request(short)
 
 
-def test_task_repair_loop_is_bounded_and_keeps_the_valid_pieces():
-    import copy
-    bad = copy.deepcopy(TASKS_OK)
-    bad["exchange"]["question"] = "雑誌を読みますか。"
-    draft, calls = _drafter(bad)
+def test_a_grammar_pattern_is_not_its_word():
+    p = _profile()
+    assert not C.mentions(morph.tokenize("コーヒーをお願いします。"), W("願う"), p)
+    assert C.mentions(morph.tokenize("映画を見ました。"), W("見る"), p)
+    assert C.mentions(morph.tokenize("映画を見ました。"), G_MASHITA, p)
+
+
+def test_affixes_and_fragments_are_not_items():
+    assert not C._practicable({"lemma": "屋", "reading": "や", "meaning": "suffix for shop or restaurant"})
+    assert not C._practicable({"lemma": "reading:すみすです", "reading": "すみすです", "meaning": "I am Smith"})
+    assert C._practicable({"lemma": "店", "reading": "みせ", "meaning": "shop, store"})
+
+
+def test_passage_repair_loop_is_bounded_and_sends_the_problems_back():
+    draft, calls = _drafter(BAD_P, BAD_P, GOOD_P)
     logs = []
-    got = TK.generate_tasks(draft, GOOD, _task_profile(), [T_WORD, T_GRAM], CFG, names=set(),
-                            concepts=CONCEPTS, log=logs.append)
-    assert len(calls) == CFG["max_repair_attempts"] + 1
-    assert "雑誌" in calls[1][-1]["content"]
-    assert got["exchange"] is None and len(got["questions"]) == 2      # the rest is kept
-    assert logs[0]["status"] == "partial" and not logs[0]["first_pass"]
+    out = C.generate_passage(draft, _profile(), POOL, {**CFG, "passage_items": 2}, CONCEPTS, log=logs.append)
+    assert out["items"] == ["映画", "友達"] and out["status"] == "ok" and len(calls) == 3
+    assert "雑誌" in calls[1][-1]["content"]                # the repair names the failing word
+    assert logs[0]["drafts"] == 3 and not logs[0]["first_pass"]
+    draft, calls = _drafter(BAD_P)
+    assert C.generate_passage(draft, _profile(), POOL, CFG, CONCEPTS, log=logs.append) is None
+    assert len(calls) == (CFG["max_repair_attempts"] + 1) * (CFG["max_regenerations"] + 1)
+    assert logs[-1]["status"] == "failed"
 
 
-def test_fallback_questions_hinge_on_a_word_the_scene_used():
-    import random as rnd
-    qs = TK.fallback_questions(GOOD, _task_profile(), [T_GRAM, T_WORD], 3, [], rnd.Random(1))
-    assert len(qs) == 1 and qs[0]["item"] == "映画"
-    q = qs[0]
-    assert q["options"][q["answer"]] == "映画" and len(set(q["options"])) == 3
-    in_scene = {"友達", "映画", "見る", "本", "読む", "昨日"}
-    assert not any(o.split("（")[0] in in_scene for i, o in enumerate(q["options"]) if i != q["answer"])
-    assert TK.fallback_questions(GOOD, _scene_profile(), [T_WORD], 3, [], rnd.Random(1)) == []   # too few distractors
+def test_the_native_editor_check_sends_flagged_lines_back():
+    draft, calls = _drafter(GOOD_P)
+    verdicts = iter([{"bad": [{"index": 1, "why": "unnatural here"}]}, {"bad": []}])
+    out = C.generate_passage(draft, _profile(), POOL, {**CFG, "passage_items": 2}, CONCEPTS,
+                             judge=lambda messages: next(verdicts))
+    assert out is not None and len(calls) == 2
+    assert "unnatural here" in calls[1][-1]["content"]
 
 
-def test_drill_answers_are_judged_by_the_item_used():
-    p = _task_profile()
-    assert TK.drill_correct({"kind": "word", "item": "映画"}, "えいが", p, CFG)
-    assert TK.drill_correct({"kind": "word", "item": "映画"}, "映画", p, CFG)
-    assert not TK.drill_correct({"kind": "word", "item": "映画"}, "本", p, CFG)
-    assert TK.drill_correct({"kind": "grammar", "item": "verb.mashita"}, "読みました", p, CFG)
-    assert not TK.drill_correct({"kind": "grammar", "item": "verb.mashita"}, "読みます", p, CFG)
+def test_sentences_are_validated_judged_and_repaired_per_item():
+    p = _profile()
+    first = {"sentences": [
+        {"item": "映画", "japanese": "映画を見ました。", "reading": "", "english": "I saw a movie."},
+        {"item": "映画", "japanese": "雑誌を見ました。", "reading": "", "english": "I saw a magazine."},  # unknown word
+        {"item": "犬", "japanese": "犬を見ました。", "reading": "", "english": "x"},                      # no real cue
+        {"item": "猫", "japanese": "猫を見ました。", "reading": "", "english": "I saw a cat."}]}
+    second = {"sentences": [
+        {"item": "映画", "japanese": "友達と映画を見ました。", "reading": "", "english": "I saw a film with a friend."},
+        {"item": "犬", "japanese": "犬を見ました。", "reading": "", "english": "I saw a dog."},
+        {"item": "犬", "japanese": "犬の本を読みました。", "reading": "", "english": "I read a dog book."}]}
+    draft, calls = _drafter(first, second)
+    judge = lambda messages: {"bad": [{"index": k, "why": "odd"} for k, line in
+                                       enumerate(messages[0]["content"].split("\n")[1:]) if "猫" in line]}
+    rows = C.generate_sentences(draft, p, [W("映画"), W("犬"), W("猫")], {**CFG, "sentences_per_item": 2},
+                                CONCEPTS, judge=judge)
+    by = {}
+    for r in rows:
+        by.setdefault(r["item_id"], []).append(r["japanese"])
+    assert by["映画"] == ["映画を見ました。", "友達と映画を見ました。"]
+    assert by["犬"] == ["犬を見ました。", "犬の本を読みました。"]
+    assert "猫" not in by                                       # flagged every time: left out
+    assert "雑誌" in calls[1][-1]["content"] and "English cue" in calls[1][-1]["content"]
 
 
-@pytest.mark.parametrize("answer,reading,heard,readings,ok", [   # from a real session's recognition
-    ("四日", "よっか", "よっか", (), True),            # right kana; the tokenizer split it differently
-    ("駅", "えき", "エッキー", (), True),              # stretched and clipped
-    ("アイス", "あいす", "アイススー", (), True),
-    ("ラーメン", "らーめん", "ダーメン", (), True),     # one kana off (r heard as d)
-    ("カップ", "かっぷ", "カップル", (), True),
-    ("金", "きん", "かね", ("かね", "きん"), True),     # another dictionary reading of the word
-    ("リボン", "りぼん", "てもらおう", (), False),
-    ("ベル", "べる", "バーディー", (), False),
-    ("みんな", "みんな", "みなさん", ("みな", "みんな"), False),   # another word, though みな is a reading
-    ("右", "みぎ", "ミダリー", (), False),
-    ("駅", "えき", "いき", (), False),                 # short words: no edits allowed
-])
-def test_drill_answers_are_judged_by_sound(answer, reading, heard, readings, ok):
-    d = {"kind": "word", "item": f"reading:{reading}", "answer": answer, "reading": reading}
-    assert TK.drill_correct(d, heard, _task_profile(), CFG, readings) is ok
+def test_deck_sentences_are_kept_only_when_fully_known():
+    p = _profile()
+    fields = {0: {"Expression": {"value": "<b>友達</b>と映画を見ました。"}, "Sentence-English": {"value": "I saw a film."}},
+              1: {"Expression": {"value": "映画館で映画を見ました。"}, "Sentence-English": {"value": "At the cinema."}}}
+    rows = C.deck_sentences(p, CONCEPTS, fields, "Expression", "Sentence-English")
+    assert [(r["item_id"], r["japanese"], r["source"]) for r in rows] == [("友達", "友達と映画を見ました。", "deck")]
 
 
-def test_exchange_reply_is_validated_and_falls_back_to_a_backchannel():
-    p = _task_profile()
-    run = lambda draft: TK.generate_reply(draft, GOOD, "A", [("A", "何を読みましたか。")], "本を読みました", False,
-                                          p, CFG, names=set(), concepts=CONCEPTS)
-    draft, calls = _drafter({"reply": "雑誌ですか。", "english": ""}, {"reply": "本ですか。そうですか。", "english": "x"})
-    assert run(draft)["status"] == "ok" and len(calls) == 2
-    draft, calls = _drafter({"reply": "雑誌ですか。", "english": ""})
-    out = run(draft)
-    assert out["status"] == "fallback" and out["reply"] in TK.BACKCHANNELS
-    assert len(calls) == CFG["max_repair_attempts"] + 1
+# ---------------------------------------------------------------- speaking schedule
 
-    def down(messages):
-        raise ConnectionError("no network")
-    assert run(down)["status"] == "fallback"
+from datetime import datetime, timezone                         # noqa: E402
+
+from server.fluency import speaking as SP                       # noqa: E402
 
 
-# ---------------------------------------------------------------- R6 sessions end to end (mocked LLM/ASR)
+def test_warmup_results_become_fsrs_ratings():
+    assert SP.rating(False, 600, 900, False) == "again"
+    assert SP.rating(True, 1200, 900, False) == "hard"        # slower than your own median
+    assert SP.rating(True, 600, 900, True) == "hard"          # a stall inside the answer
+    assert SP.rating(True, 600, 900, False) == "good"
+    assert SP.rating(True, None, None, None) == "good"        # no timing (no mic): your mark decides
 
-from server.fluency import service as SV                        # noqa: E402
 
-REPLY_OK = {"reply": "本ですか。そうですか。", "english": "A book? I see."}
+def test_stalls_are_pauses_inside_one_answer():
+    assert SP.stalled([(0.5, 1.0), (1.4, 2.0)], 250) is True
+    assert SP.stalled([(0.5, 1.0), (1.2, 2.0)], 250) is False
+    assert SP.stalled([], 250) is None
+
+
+def test_median_onset_counts_only_answers_you_got():
+    rs = [{"marked_ok": 1, "onset_ms": 800}, {"marked_ok": 1, "onset_ms": 1200},
+          {"marked_ok": 0, "onset_ms": 100}, {"marked_ok": 1, "onset_ms": None}]
+    assert SP.median_onset(rs) == 1000
+
+
+def test_good_answers_space_further_than_hard_and_again():
+    now = datetime(2026, 11, 2, tzinfo=timezone.utc)
+    dues = {r: SP.review(SP.review(None, "good", now)[0], r, datetime(2026, 11, 5, tzinfo=timezone.utc))[1]
+            for r in ("again", "hard", "good")}
+    assert dues["again"] < dues["hard"] < dues["good"]
+
+
+def test_queue_serves_due_then_new_then_later():
+    cards = {"a": {"due": 100}, "b": {"due": 50}, "c": {"due": 500}, "d": {"due": 300}}
+    assert SP.queue(["a", "b", "c", "d", "e", "f"], cards, now=200) == ["b", "a", "e", "f", "d", "c"]
+
+
+# ---------------------------------------------------------------- delivery metrics
+
+def test_delivery_metrics_come_from_audio_timing():
+    # three speech stretches: 0.5–2.5, 3.0–5.0, 6.0–7.0 s → pauses of 500 and 1000 ms
+    vad = [(0.5, 2.5), (3.0, 5.0), (6.0, 7.0)]
+    m = M.delivery_metrics(vad, [], 10, CFG["pause_min_ms"])
+    assert m["speaking_time_s"] == 5.0 and m["span_s"] == 6.5 and m["filled"] == 0.7
+    assert m["pause_count"] == 2 and m["mean_pause_ms"] == 750.0
+    assert m["pauses_per_min"] == pytest.approx(2 / (6.5 / 60), abs=0.01)
+    assert m["articulation_rate"] is None and m["mid_clause_pauses_per_min"] is None   # no transcript
+
+
+def test_delivery_metrics_place_pauses_with_the_transcript():
+    # 友達と | 映画を見ました。| 本を — the first pause is mid-clause, the second at a boundary
+    vad = [(0.0, 1.0), (1.5, 3.0), (4.0, 5.0)]
+    words = [{"word": "友達と", "start": 0.0, "end": 1.0}, {"word": "映画を見ました。", "start": 1.5, "end": 3.0},
+             {"word": "本を", "start": 4.0, "end": 5.0}]
+    m = M.delivery_metrics(vad, words, 60, CFG["pause_min_ms"])
+    minutes = 5.0 / 60
+    assert m["mid_clause_pauses_per_min"] == pytest.approx(1 / minutes, abs=0.01)
+    assert m["boundary_pauses_per_min"] == pytest.approx(1 / minutes, abs=0.01)
+    morae = M.text_morae("友達と映画を見ました。本を")
+    assert m["morae"] == morae and m["articulation_rate"] == pytest.approx(morae / 3.5, abs=0.001)   # 1.0 + 1.5 + 1.0 s of speech
+    assert m["mean_length_of_run"] == pytest.approx(morae / 3, abs=0.01)
+
+
+def test_silence_measures_nothing():
+    m = M.delivery_metrics([], [], 60, CFG["pause_min_ms"])
+    assert m["speaking_time_s"] == 0.0 and m["pause_count"] == 0 and m["articulation_rate"] is None
+
+
+# ---------------------------------------------------------------- session state machine
+
+from server.fluency import session as SS                        # noqa: E402
+
+
+def test_a_daily_session_runs_warmup_plan_and_three_deliveries():
+    s, seen = SS.start(SS.PHASES, 3), []
+    while not s.finished:
+        seen.append(s.phase)
+        s = SS.advance(s, "complete")
+    assert seen == ["warmup", "plan", "deliver", "deliver", "deliver"] and s.phase == "done"
+
+
+def test_a_probe_is_plan_and_one_delivery():
+    s = SS.start(("plan", "deliver"), 1)
+    assert s.phase == "plan"
+    s = SS.advance(SS.advance(s, "complete"), "complete")
+    assert s.phase == "done"
+
+
+@pytest.mark.parametrize("phase,after", [("warmup", "plan"), ("plan", "deliver"), ("deliver", "done")])
+def test_skip_leaves_the_whole_phase(phase, after):
+    s = SS.start(SS.PHASES, 3)
+    while s.phase != phase:
+        s = SS.advance(s, "complete")
+    if phase == "deliver":
+        s = SS.advance(s, "complete")                            # mid-phase: the rest is skipped too
+    s = SS.advance(s, "skip")
+    assert s.phase == after and s.skipped == [phase]
+
+
+@pytest.mark.parametrize("phase", SS.PHASES)
+def test_abort_from_any_phase(phase):
+    s = SS.start(SS.PHASES, 3)
+    while s.phase != phase:
+        s = SS.advance(s, "complete")
+    assert SS.advance(s, "abort").phase == "aborted"
+
+
+def test_finished_sessions_and_unknown_actions_are_refused():
+    with pytest.raises(ValueError):
+        SS.advance(SS.start(SS.PHASES, 3), "jump")
+    with pytest.raises(ValueError):
+        SS.advance(SS.advance(SS.start(SS.PHASES, 3), "abort"), "complete")
+
+
+def test_no_stock_leaves_the_warmup_only():
+    s = SS.degrade(SS.start(SS.PHASES, 3), "content", "no message", drop=("plan", "deliver"))
+    assert s.phase == "warmup" and s.available == ["warmup"]
+    assert SS.advance(s, "complete").phase == "done"
+    assert s.degraded == [{"subsystem": "content", "phase": "warmup", "detail": "no message"}]
+
+
+def test_each_delivery_gets_less_time():
+    s = SS.advance(SS.advance(SS.start(SS.PHASES, 3), "complete"), "complete")
+    limits = []
+    while s.phase == "deliver":
+        limits.append(SS.delivery_limit(s, 80, CFG))
+        s = SS.advance(s, "complete")
+    assert limits == [80, 60, 40]                                # 100%, 75%, 50%
+    assert SS.delivery_limit(s, None, CFG) is None               # a probe: no clock
+
+
+def test_the_first_delivery_follows_what_you_can_fill():
+    up = [(60, 0.95), (60, 0.92), (60, 0.5), (60, 0.97)]
+    assert SS.next_first_limit(60, up, CFG) == 75                # three of the last five at ≥ 90%
+    assert SS.next_first_limit(75, up, CFG) == 75                # judged afresh at the new length
+    assert SS.next_first_limit(75, [(75, 0.4)], CFG) == 60       # the latest under 60%
+    assert SS.next_first_limit(45, [(45, 0.1)], CFG) == 45       # clamped at the minimum
+    assert SS.next_first_limit(180, [(180, 1.0)] * 3, CFG) == 180   # and the maximum
+
+
+# ---------------------------------------------------------------- database
+
+import sqlite3                                                   # noqa: E402
+
+from server import db                                            # noqa: E402
 
 
 @pytest.fixture
-def flu(temp_db, monkeypatch):
-    """A session environment: the test profile, fixed targets, a fake LLM
-    (scene GOOD, tasks TASKS_OK, replies REPLY_OK) and fake recognition."""
-    p = _task_profile()
+def temp_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "kaiwa.db"))
+    db.init()
+    return tmp_path / "kaiwa.db"
+
+
+def test_an_old_database_is_archived_and_the_profile_carried_over(tmp_path, monkeypatch):
+    path = tmp_path / "kaiwa.db"
+    with sqlite3.connect(path) as c:
+        c.executescript("CREATE TABLE profile (id INTEGER PRIMARY KEY, name TEXT, interests TEXT, settings TEXT);"
+                        "CREATE TABLE messages (id INTEGER PRIMARY KEY, text TEXT);")
+        c.execute("INSERT INTO profile VALUES (1, 'Justin', '', '{\"voice\": \"vv:8\"}')")
+    monkeypatch.setattr(db, "DB_PATH", str(path))
+    db.init()
+    archived = list(tmp_path.glob("kaiwa-archive-*.db"))
+    assert len(archived) == 1
+    with sqlite3.connect(archived[0]) as c:
+        assert c.execute("SELECT COUNT(*) FROM sqlite_master WHERE name='messages'").fetchone()[0] == 1
+    assert db.get_profile()["name"] == "Justin" and db.get_setting("voice") == "vv:8"
+    assert db.sessions() == [] and db.cards() == {}
+    db.init()                                                      # a second start changes nothing
+    assert len(list(tmp_path.glob("kaiwa-archive-*.db"))) == 1
+
+
+# ---------------------------------------------------------------- sessions end to end (mocked LLM, ASR)
+
+from server.fluency import service as SV                        # noqa: E402
+
+SENTENCES = {"sentences": [
+    {"item": i, "japanese": j, "reading": "", "english": e} for i, j, e in [
+        ("友達", "友達と見ました。", "I saw it with a friend."), ("友達", "友達の本です。", "It's my friend's book."),
+        ("映画", "映画を見ました。", "I saw a movie."), ("映画", "昨日、映画を見ました。", "I saw a movie yesterday."),
+        ("見る", "犬を見ました。", "I saw a dog."), ("見る", "猫を見ました。", "I saw a cat."),
+        ("本", "本を読みました。", "I read a book."), ("読む", "昨日、本を読みました。", "I read a book yesterday.")]]}
+
+
+@pytest.fixture
+def env(temp_db, monkeypatch):
+    """The test profile, a fake LLM (stock), fake recognition (timing), no Anki."""
+    p = _profile()
     monkeypatch.setattr(SV.learner, "eligible", lambda: p)
     monkeypatch.setattr(SV.learner, "prepare_session", lambda: {"warning": None})
     monkeypatch.setitem(SV.learner._cache, "concepts", CONCEPTS)
-    monkeypatch.setattr(SV.scene, "select_targets", lambda *a, **k: [T_WORD, T_GRAM])
+    monkeypatch.setattr(SV, "_deck_sentences", lambda profile, concepts: [])
+    monkeypatch.setattr(SV.tts, "voicevox_up", lambda: False)
+    monkeypatch.setattr(SV.tts, "engine_up", lambda prefix: False)
     llm = {"down": False}
 
-    def maybe_down():
-        if llm["down"]:
-            raise ConnectionError("LLM unreachable")
-    monkeypatch.setattr(SV.scene, "claude_drafter", lambda *a, **k: lambda m: (maybe_down(), GOOD)[1])
-    monkeypatch.setattr(SV.tasks, "claude_json", lambda c, m, s, schema: lambda msgs: (
-        maybe_down(), TASKS_OK if schema is TK.TASKS_SCHEMA else REPLY_OK)[1])
-    asr = {"down": False, "text": "映画"}
+    def fake_json(client, model, system, schema):
+        def draft(messages):
+            if llm["down"]:
+                raise ConnectionError("credit balance is too low")
+            if schema is C.JUDGE_SCHEMA:
+                return {"bad": []}
+            return SENTENCES if schema is C.SENTENCES_SCHEMA else GOOD_P
+        return draft
+    monkeypatch.setattr(SV.content, "claude_json", fake_json)
+    asr = {"down": False}
+    speech = [(0.6, 2.0), (2.6, 4.0)]                               # two stretches, one 600 ms pause
 
-    def need_asr():
+    def transcribe(audio, pause_min_ms):
         if asr["down"]:
             raise RuntimeError("whisper crashed")
-    monkeypatch.setattr(SV.stt, "speech_onset", lambda a: (need_asr(), 0.6)[1])
-    monkeypatch.setattr(SV.stt, "transcribe", lambda a, **k: (need_asr(), asr["text"])[1])
-    words = [{"word": "昨日", "start": 0.6, "end": 1.0}, {"word": "映画", "start": 1.5, "end": 1.9},
-             {"word": "を見ました", "start": 1.9, "end": 2.6}]
-    monkeypatch.setattr(SV.stt, "transcribe_words", lambda a, **k: (need_asr(), ("昨日映画を見ました", words))[1])
-
-    def start(**kw):
-        args = {"asr_up": True, "tts_up": True, "voices": ["vv:8", "vv:2"], "rng": _random.Random(3),
-                "background": False, **kw}
-        return SV.new_session(None, "m", **args)
-    return {"start": start, "llm": llm, "asr": asr}
+        return {"segments": speech, "words": [{"word": "昨日、友達と", "start": 0.6, "end": 2.0},
+                                               {"word": "映画を見ました。", "start": 2.6, "end": 4.0}],
+                "text": "昨日、友達と映画を見ました。", "confidence": -0.3}
+    monkeypatch.setattr(SV.stt, "transcribe_delivery", transcribe)
+    monkeypatch.setattr(SV.stt, "speech_segments", lambda audio, ms: speech)
+    monkeypatch.setattr(SV.stt, "speech_onset", lambda audio: 0.6)
+    monkeypatch.setattr(SV.stt, "available", lambda: True)
+    return {"llm": llm, "asr": asr}
 
 
-def test_a_whole_session_runs_and_moves_the_ladder(flu):
-    v = flu["start"]()
+def test_refill_stocks_passages_and_sentences(env):
+    done = SV.refill(None, "m")
+    assert done["passages"] == CFG["passages_in_stock"] and done["sentences"] > 0 and "error" not in done
+    assert SV.stock_status()["passages"] == CFG["passages_in_stock"] and SV.stock_status()["warning"] is None
+    assert db.generation_stats("passage")["generations"] == CFG["passages_in_stock"]
+
+
+def test_refill_reports_an_llm_error_and_keeps_what_is_there(env):
+    env["llm"]["down"] = True
+    done = SV.refill(None, "m")
+    assert "credit balance" in done["error"] and done["passages"] == 0
+    assert "Only 0 daily messages" in SV.stock_status()["warning"]
+
+
+def test_a_whole_session_from_stock(env):
+    SV.refill(None, "m")
+    v = SV.new_session()
     sid, plan = v["session_id"], v["plan"]
-    assert v["state"]["phase"] == "warmup" and plan["ready"]
-    assert [l["japanese"] for l in plan["scene"]["lines"]] == [l["japanese"] for l in GOOD["lines"]]
-    assert plan["scene"]["lines"][0]["tokens"][0]["ruby"] == [{"t": "昨日", "r": "きのう"}]   # furigana
-    assert all(q["option_tokens"] for q in plan["questions"]) and plan["exchange"]["tokens"]
-    assert all("answer" not in q for q in plan["questions"])          # no answers sent ahead
-    assert plan["voices"] == {"A": "vv:8", "B": "vv:2"}
-    kinds = [d["kind"] for d in plan["drills"]]
-    assert kinds.count("grammar") == 1 and "word" in kinds
-
-    i = next(k for k, d in enumerate(plan["drills"]) if d["item"] == "映画")
-    r = SV.drill(sid, i, 100.0, _wav(2))
-    assert db.attempts(sid, "warmup_drill")[-1]["transcript"] == "映画"      # what was heard, kept
-    assert r["correct"] and r["latency_ms"] == 600 and r["answer"] == "映画" and r["answer_tokens"]
-    v = SV.act(sid, "complete")                                       # → listening
-    assert SV.present(sid)["exposures"] > 0 and SV.present(sid)["exposures"] == 0   # once
-    v = SV.act(sid, "complete")                                       # → comprehension
-    for k, q in enumerate(TASKS_OK["questions"]):
-        assert SV.answer(sid, k, q["answer"], 200.0, 201.5)["correct"]
-    assert SV.answer(sid, 0, 0, 200.0, 201.0).get("repeat")           # answered once only
-    v = SV.act(sid, "complete")                                       # → retell
-    for attempt in (1, 2, 3):
-        r = SV.retell(sid, _wav(5), 300.0)
-        assert r["attempt"] == attempt and r["limit_s"] == CFG["retell_limits_s"][attempt - 1]
-        assert r["metrics"]["morae"] > 0 and (r["previous"] is None) == (attempt == 1)
-        v = SV.act(sid, "complete")
-    assert v["state"]["phase"] == "exchange"
-    for turn in (1, 2):
-        r = SV.exchange(sid, _wav(3), 400.0, None, "m")
-        assert r["turn"] == turn and r["reply"] == REPLY_OK["reply"] and r["last"] == (turn == 2)
+    assert v["state"]["phase"] == "warmup" and plan["passage"]["lines"][0]["tokens"]   # furigana
+    assert len({w["answer"] for w in plan["warmup"]}) == len(plan["warmup"])          # no sentence twice
+    r = SV.warmup_answer(sid, 0, 100.0, _wav(2), marked_ok=True)
+    assert r == {"onset_ms": 600, "stalled": True, "rating": "hard"}                 # a 600 ms pause inside
+    r = SV.warmup_answer(sid, 1, 100.0, None, marked_ok=False)
+    assert r["rating"] == "again" and r["onset_ms"] is None
+    assert len(db.cards()) == 2 and all(c["reviews"] == 1 for c in db.cards().values())
+    v = SV.act(sid, "complete")
+    v = SV.act(sid, "complete")                                                         # planned
+    assert v["state"]["phase"] == "deliver" and v["delivery_limit"] == CFG["first_delivery_initial_s"]
+    for n, limit in enumerate([60, 45, 30], 1):
+        r = SV.delivery(sid, _wav(100))
+        assert r["n"] == n and r["limit_s"] == limit and r["metrics"]["pause_count"] == 1
+        assert (r["previous"] is None) == (n == 1)
         v = SV.act(sid, "complete")
     assert v["state"]["phase"] == "done"
     s = v["summary"]
-    assert s["comprehension_accuracy"] == 1.0 and len(s["retells"]) == 3
-    assert s["playback_rate"] == {"before": 0.9, "after": 0.95} and v["playback_rate"] == 0.95
-    types = {r["task_type"] for r in db.session_responses(sid)}
-    assert types == {"warmup_drill", "comprehension_q", "retell", "exchange_turn"}
-    assert all(r["playback_rate"] == 0.9 for r in db.session_responses(sid, "comprehension_q"))
+    assert [d["n"] for d in s["deliveries"]] == [1, 2, 3] and s["warmup"] == {"answers": 2, "got": 1,
+                                                                             "median_onset_ms": 600}
+    used = db.get_session(sid)["passage_id"]
+    assert used not in {p["id"] for p in db.unused_passages("daily")}          # a message is used once
 
 
-def test_a_failing_session_moves_the_ladder_down(flu):
-    sid = flu["start"]()["session_id"]
+def test_audio_is_kept_only_for_calibration_when_asked(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(SV, "CLIPS", str(tmp_path / "clips"))
+    SV.refill(None, "m")
+    sid = SV.new_session()["session_id"]
+    SV.act(sid, "complete"), SV.act(sid, "complete")
+    SV.delivery(sid, _wav(5))
+    assert db.kept_clips() == 0 and not (tmp_path / "clips").exists()
+    db.set_settings({"keep_calibration_clips": True})
     SV.act(sid, "complete")
-    SV.act(sid, "complete")
-    SV.answer(sid, 0, 2, 1.0, 2.0)                                    # wrong
-    v = SV.act(sid, "abort")
-    assert v["summary"]["outcome"] == "aborted" and v["summary"]["comprehension_accuracy"] == 0.0
-    assert v["playback_rate"] == 0.85
+    SV.delivery(sid, _wav(5))
+    assert db.kept_clips() == 1 and len(list((tmp_path / "clips").iterdir())) == 1
 
 
-def test_session_finishes_when_the_llm_is_down(flu):
-    flu["llm"]["down"] = True
-    v = flu["start"]()
-    assert v["plan"]["scene"] is None and v["state"]["available"] == ["warmup"]
-    assert any(d["subsystem"] == "llm" for d in v["state"]["degraded"])
-    assert len(v["plan"]["drills"]) > 0                               # the warm-up needs no LLM
-    v = SV.act(v["session_id"], "complete")
-    assert v["state"]["phase"] == "done" and v["playback_rate"] == 0.9   # nothing heard: no move
-    assert db.generation_stats("scene")["failure_rate"] == 1.0         # the failure is logged
+def test_no_stock_means_a_warmup_only_session(env):
+    v = SV.new_session()
+    assert v["state"]["phase"] == "done"                    # nothing to practise at all: ends at once
+    db.add_sentences([{"item_id": "映画", "japanese": "映画を見ました。", "english": "I saw a movie.",
+                       "source": "generated"}])
+    v = SV.new_session()
+    assert v["state"]["available"] == ["warmup"] and v["state"]["degraded"][0]["subsystem"] == "content"
 
 
-def test_llm_down_falls_back_to_a_cached_scene(flu):
-    db.add_scene({**GOOD, "setting": "x", "cast": [], "targets": ["映画"]})
-    flu["llm"]["down"] = True
-    v = flu["start"]()
-    assert v["plan"]["scene"]["status"] == "fallback"
-    assert v["state"]["available"] == ["warmup", "listening", "comprehension", "retell"]
-    assert v["plan"]["questions"] and v["plan"]["questions"][0]["fallback"]   # made without the LLM
+def test_recognition_failure_keeps_the_timing(env):
+    SV.refill(None, "m")
+    sid = SV.new_session()["session_id"]
+    SV.act(sid, "complete"), SV.act(sid, "complete")
+    env["asr"]["down"] = True
+    r = SV.delivery(sid, _wav(10))
+    assert r["transcript"] == "" and r["metrics"]["pause_count"] == 1 and r["metrics"]["articulation_rate"] is None
+    assert SV.view(sid)["state"]["degraded"][-1]["subsystem"] == "asr"
 
 
-def test_session_finishes_when_recognition_fails(flu):
-    v = flu["start"]()
-    sid = v["session_id"]
-    flu["asr"]["down"] = True
-    r = SV.drill(sid, 0, 100.0, _wav(2))
-    assert r["asr_failed"] and r["answer"]
-    r = SV.drill(sid, 0, 100.0, onset_s=0.9, self_correct=True)       # self-checked instead
-    assert r["latency_ms"] == 900 and r["correct"]
-    for _ in range(3):
+def test_sessions_never_call_the_llm(env):
+    SV.refill(None, "m")
+    env["llm"]["down"] = True
+    sid = SV.new_session()["session_id"]
+    for _ in range(5):
         v = SV.act(sid, "complete")
-    assert v["state"]["phase"] == "retell"
-    r = SV.retell(sid, _wav(5), 1.0)
-    assert r["metrics"] is None                                       # no metrics, no crash
-    while not v["state"]["phase"] in ("done", "aborted"):
-        v = SV.act(sid, "complete")
-    assert any(d["subsystem"] == "asr" for d in v["state"]["degraded"])
+    assert v["state"]["phase"] == "done"
 
 
-def test_no_asr_at_start_drops_the_exchange(flu):
-    v = flu["start"](asr_up=False)
-    assert "exchange" not in v["state"]["available"] and not v["plan"]["asr"]
-
-
-def test_voice_engine_failure_switches_to_reading(flu):
-    v = flu["start"]()
-    sid = v["session_id"]
-    SV.act(sid, "complete")
-    v = SV.report_failure(sid, "tts", "audio element error")
-    assert v["plan"]["listen_mode"] == "text" and v["state"]["phase"] == "listening"
-    assert SV.read_done(sid, 10.0, 20.0)["reading_rate"] > 0
-    SV.act(sid, "complete")
-    SV.answer(sid, 0, 0, 1.0, 2.0)
-    v = SV.act(sid, "abort")
-    assert v["playback_rate"] == 0.9                                  # read, not heard: the ladder holds
-    assert db.session_responses(sid, "comprehension_q")[0]["playback_rate"] is None
-
-
-def test_no_voice_engine_at_start_reads_the_scene(flu):
-    v = flu["start"](tts_up=False)
-    assert v["plan"]["listen_mode"] == "text" and v["state"]["degraded"][0]["subsystem"] == "tts"
-
-
-def test_retell_recording_is_cut_at_the_attempts_limit(flu, monkeypatch):
-    sid = flu["start"]()["session_id"]
+def test_the_first_delivery_length_adapts_across_sessions(env, monkeypatch):
+    SV.refill(None, "m")
+    speech = [(0.5, 30.0), (30.5, 58.0)]                     # speaking until 58 of 60 s: 97% used
+    monkeypatch.setattr(SV.stt, "transcribe_delivery",
+                        lambda audio, ms: {"segments": speech, "words": [], "text": "", "confidence": None})
     for _ in range(3):
-        SV.act(sid, "complete")
-    heard = []
-    monkeypatch.setattr(SV.stt, "transcribe_words", lambda a, **k: (heard.append(_duration(a)), ("", []))[1])
-    SV.retell(sid, _wav(100), 1.0)
-    SV.act(sid, "complete")
-    SV.retell(sid, _wav(100), 1.0)
-    assert heard == [90, 60]
-
-
-def test_affixes_are_not_practice_targets():
-    assert not S._practicable({"lemma": "屋", "reading": "や", "meaning": "suffix for shop or restaurant"})
-    assert not S._practicable({"lemma": "御", "reading": "お", "meaning": "prefix: honorific"})
-    assert S._practicable({"lemma": "店", "reading": "みせ", "meaning": "shop, store"})
-
-
-POOL = [{"kind": "word", "item": "映画", "label": "映画"}, {"kind": "word", "item": "友達", "label": "友達"},
-        {"kind": "word", "item": "犬", "label": "犬"}]
-
-
-def test_a_scene_picks_from_a_pool_the_targets_that_fit():
-    need = {"word": 2, "grammar": 2}
-    ok = S.check_scene(GOOD, _task_profile(), POOL, set(), CONCEPTS, need)       # uses 友達 and 映画
-    assert not ok.missing and [t["item"] for t in ok.used] == ["映画", "友達"]
-    short = S.check_scene(NO_TARGET, _task_profile(), POOL, set(), CONCEPTS, need)   # neither 友達 nor 映画
-    assert short.short == {"word": 2} and [t["item"] for t in short.missing] == ["映画", "友達", "犬"]
-    assert "2 more words" in S.repair_request(short) and "犬" in S.repair_request(short)
-
-
-def test_pool_generation_reports_the_targets_used():
-    draft, calls = _drafter(NO_TARGET, GOOD)
-    out = S.generate_scene(draft, _task_profile(), POOL, {**CFG, "scene_target_words": 2}, setting="a café",
-                           concepts=CONCEPTS, pool=True)
-    assert out["status"] == "ok" and out["targets"] == ["映画", "友達"] and len(calls) == 2
-    assert "Choose 2 of these words" in calls[0][0]["content"]
+        sid = SV.new_session()["session_id"]
+        SV.act(sid, "complete"), SV.act(sid, "complete")
+        SV.delivery(sid, _wav(100))
+        SV.act(sid, "abort")
+    assert SV.first_limit(CFG) == 75

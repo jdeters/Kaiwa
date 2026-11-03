@@ -73,7 +73,7 @@ def restore_from(data: bytes) -> str | None:
                      con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         finally:
             con.close()
-        if not {"profile", "sessions", "messages"} <= names:
+        if not {"profile", "sessions"} <= names:
             return "That database is missing Kaiwa's tables — is it really a Kaiwa backup?"
         snapshot_to(db.DB_PATH + ".pre-restore")  # safety copy of what's being replaced
         shutil.move(tmp, db.DB_PATH)

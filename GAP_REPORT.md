@@ -1,3 +1,5 @@
+> **Superseded (2026-11-02):** this audit and the R1–R9 spec it measured were replaced by the North Star redesign: see [FLUENCY.md](FLUENCY.md) and the architecture plan it links. R1 (eligibility) and R2 (the validation gate) live on; the rest was rebuilt. Kept for the record.
+
 # Gap report: Fluency Practice spec vs. the current codebase
 
 Phase 1 audit. No code was changed. Audited 2026-11-01, branch `phase1-constrained-generation` at `8a7ff58`.

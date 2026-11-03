@@ -23,6 +23,8 @@ sources:
     word_field: Vocabulary-Kanji
     reading_field: Vocabulary-Kana
     meaning_field: Vocabulary-English
+    sentence_field: Expression          # the card's example sentence (warm-up material when fully known)
+    sentence_meaning_field: Sentence-English
     include: studied            # only cards you've started reviewing
     kanji: true                 # these cards teach the kanji spelling
 

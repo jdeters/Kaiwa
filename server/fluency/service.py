@@ -1,424 +1,306 @@
-"""Fluency glue: builds scenes from the learner's eligible material, keeps the
-generation log, and runs R6 sessions (server/db.py stores them).
+"""Fluency glue: keeps the content stock filled, and runs sessions.
 
-A session starts at once with the warm-up drill, which needs no LLM; the
-scene and its tasks are generated in the background meanwhile (prepare). The
-session's state machine (session.py) is read and written under one lock, since
-the background build may degrade it while the learner is acting on it.
+The LLM is never on a session's critical path. refill() generates and
+validates warm-up sentences and retell passages ahead of time (in a background
+thread, after start-up and after each session); a session only takes from the
+stock. Everything a session scores comes from audio timing (metrics.py).
 """
-import functools
-import random
+import os
 import threading
+from datetime import datetime, timezone
 
-from .. import db, dictionary, stt
-from ..learner import morph
+from .. import db, stt, tts
+from ..learner import anki, profile as learner_profile
 from ..learner import service as learner
-from . import config, events, metrics, scene, scheduler, session, tasks
+from . import config, content, metrics, session, speaking
 
-# Placeholder settings until the recurring cast and settings arrive (R7).
-DEFAULT_SETTINGS = ["a café near the office", "a train station", "home, in the evening",
-                    "a small shop", "the office, at lunch"]
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CLIPS = os.path.join(ROOT, "data", "clips")
 
-_lock = threading.Lock()
-
-
-def make_scene(client, model: str, setting: str | None = None, cast: list = (),
-               rng: random.Random | None = None, targets: list | None = None,
-               pool: bool = False) -> dict | None:
-    """A validated scene (R2) for the current eligible material, stored for reuse.
-    targets: given, or a pool from the R5 queue (pool: the scene picks the
-    ones that fit). Returns None only if generation and every cached scene fail."""
-    rng = rng or random.Random()
-    profile, cfg = learner.eligible(), config.load()
-    concepts = learner._cache["concepts"]
-    pool = pool or targets is None
-    targets = targets if targets is not None else scene.select_targets(profile, cfg, rng, db.fluency_events(),
-                                                                       pool=True)
-    draft = scene.claude_drafter(client, model, scene.scene_system_prompt(profile, concepts))
-    entries = []
-    out = scene.generate_scene(draft, profile, targets, cfg, setting=setting or rng.choice(DEFAULT_SETTINGS),
-                               cast=list(cast), concepts=concepts, cached=db.cached_scenes(),
-                               log=entries.append, pool=pool)
-    if out and out["status"] != "fallback":
-        out["id"] = db.add_scene(out)
-    for e in entries:
-        db.log_generation({**e, "scene_id": (out or {}).get("id")})
-    return out
+_lock = threading.Lock()          # one read-modify-write of a session at a time
+_refilling = threading.Lock()     # one refill at a time
 
 
-# ------------------------------------------------------------------ sessions (R6)
+# ------------------------------------------------------------------ the stock
 
-def playback_rate(cfg: dict) -> float:
-    return float(db.get_setting("fluency_playback_rate", cfg["playback_rate_initial"]))
-
-
-def new_session(client, model: str, *, asr_up: bool, tts_up: bool, voices: list,
-                rng: random.Random | None = None, background: bool = True) -> dict:
-    """Start a session: targets and warm-up drill now, scene and tasks in the
-    background. voices: TTS voice ids for the scene's speakers, in order."""
-    rng = rng or random.Random()
-    cfg = config.load()
-    warning = learner.prepare_session()["warning"]
-    profile = learner.eligible()
-    concepts = learner._cache["concepts"]
-    evs = db.fluency_events()
-    targets = scene.select_targets(profile, cfg, rng, evs, pool=True)   # the scene picks what fits
-    # the warm-up: the scene's candidate words, then the next words by priority
-    words, _ = scene.candidates(profile, concepts)
-    first = [t["item"] for t in targets if t["kind"] == "word"]
-    rest = [w for w in words if w not in first]
-    stats = scheduler.item_stats(evs, {w: "word" for w in rest}, cfg)
-    more = scheduler.pick(rest, stats, max(0, cfg["warmup_words"] - len(first)), cfg, rng)
-    drills = tasks.word_drills(first + more, profile)
-    rng.shuffle(drills)
-
-    sid = db.create_session("fluency", None, {"title": "Fluency session"}, targets)
-    st = session.start(session.PHASES)
-    if not asr_up:
-        st = session.degrade(st, "asr", "speech recognition unavailable: self-checked drills, "
-                             "no speaking metrics, no exchange", drop=("exchange",))
-    if not tts_up:
-        st = session.degrade(st, "tts", "no voice engine: the scene is read, not heard")
-    plan = {"targets": targets, "drills": drills, "ready": False, "scene": None, "questions": [],
-            "exchange": None, "exchange_log": [], "listen_mode": "audio" if tts_up else "text",
-            "asr": asr_up, "voices": {}, "warning": warning, "presented": False, "answered": []}
-    db.create_fluency_session(sid, plan, st.to_dict())
-    job = lambda: prepare(sid, client, model, voices, rng)
-    if background:
-        threading.Thread(target=job, daemon=True).start()
-    else:
-        job()
-    return view(sid)
+def _item_order(profile, concepts) -> list:
+    """Eligible items in speaking-schedule order (due, never spoken, later)."""
+    pool = content.items(profile, concepts)
+    by_id = {t["item"]: t for t in pool}
+    return [by_id[i] for i in speaking.queue(list(by_id), db.cards(), datetime.now(timezone.utc).timestamp())]
 
 
-def prepare(sid: int, client, model: str, voices: list, rng: random.Random):
-    """Generate the scene and its tasks; degrade the session for whatever fails."""
-    cfg = config.load()
-    profile, concepts = learner.eligible(), learner._cache["concepts"]
-    plan = db.get_fluency_session(sid)["plan"]
-    targets = plan["targets"]
-    problems = []                                   # (subsystem, detail, phases to drop)
-    try:
-        sc = make_scene(client, model, rng=rng, targets=targets, pool=True)
-    except Exception as e:
-        problems.append(("llm", f"scene generation failed: {e}", ()))
-        sc = scene.fallback_scene(profile, targets, db.cached_scenes(), concepts)
-        db.log_generation({"kind": "scene", "drafts": 0, "regenerations": 0, "first_pass": False,
-                           "status": sc["status"] if sc else "failed",
-                           "failures": [{"violations": [f"llm error: {e}"]}], "scene_id": (sc or {}).get("id")})
-    found = {"scene": sc, "questions": [], "drills": [], "exchange": None}
-    if sc is None:
-        problems.append(("llm", "no scene: generation and every cached scene failed",
-                         ("listening", "comprehension", "retell", "exchange")))
-    else:
-        names = set(sc.get("cast", [])) | ({learner_name()} - {""})
-        line_toks = [morph.tokenize(l["japanese"]) for l in sc["lines"]]
-        covered = [t for t in targets if any(scene.mentions(toks, t, profile) for toks in line_toks)]
-        found["targets"] = covered                  # what this scene practices, of the pool
-        draft = tasks.claude_json(client, model, scene.scene_system_prompt(profile, concepts), tasks.TASKS_SCHEMA)
+def stock_status(cfg: dict | None = None) -> dict:
+    cfg = cfg or config.load()
+    passages = len(db.unused_passages("daily"))
+    items_ready = len({s["item_id"] for s in db.sentences()})
+    warning = None
+    if passages < cfg["stock_warning_below"]:
+        warning = (f"Only {passages} daily message{'s' if passages != 1 else ''} left in stock. "
+                   "New ones are made in the background when Claude is reachable.")
+    return {"passages": passages, "sentence_items": items_ready, "warning": warning}
+
+
+def _prune(profile, concepts):
+    """Drop stored content that no longer passes today's known set."""
+    stale = [s["id"] for s in db.sentences() if not content.check_lines([s["japanese"]], profile, concepts).valid]
+    db.delete_sentences(stale)
+    for p in db.unused_passages("daily"):
+        if not content.check_lines([l["japanese"] for l in p["lines"]], profile, concepts).valid:
+            db.delete_passage(p["id"])
+
+
+def _deck_sentences(profile, concepts) -> list:
+    """Example sentences from the learner's own cards (sources with a
+    sentence_field in learner.yaml). [] if Anki is unreachable."""
+    rows = []
+    for src in learner_profile.load_config().get("sources", []):
+        if not src.get("sentence_field") or src.get("file"):
+            continue
         try:
-            entries = []
-            got = tasks.generate_tasks(draft, sc, profile, covered, cfg, names=names, concepts=concepts,
-                                       log=entries.append)
-            for e in entries:
-                db.log_generation({**e, "scene_id": sc.get("id")})
-        except Exception as e:
-            problems.append(("llm", f"task generation failed: {e}", ()))
-            got = {"questions": [], "drills": [], "exchange": None}
-        questions = got["questions"] + tasks.fallback_questions(
-            sc, profile, covered, cfg["comprehension_questions"], got["questions"], rng)
-        found.update(questions=questions, drills=got["drills"], exchange=got["exchange"])
-        if not questions:
-            problems.append(("llm", "no comprehension questions", ("comprehension",)))
-        if not got["exchange"]:
-            problems.append(("llm", "no exchange question", ("exchange",)))
-        speakers = list(dict.fromkeys(l["speaker"] for l in sc["lines"]))
-        found["voices"] = {s: voices[k % len(voices)] for k, s in enumerate(speakers)} if voices else {}
-    with _lock:
-        row = db.get_fluency_session(sid)
-        plan, st = row["plan"], session.SessionState.from_dict(row["state"])
-        grammar_drills = found.pop("drills")
-        plan.update(found, ready=True, drills=plan["drills"] + grammar_drills)
-        for subsystem, detail, drop in problems:
-            if not st.finished:
-                st = session.degrade(st, subsystem, detail, drop)
-        db.update_fluency_session(sid, plan=plan, state=st.to_dict())
-        if st.finished and not row["summary"]:
-            _finalize(sid, st, plan)
+            fields = {c["cardId"]: c["fields"] for c in anki.deck_cards(src["deck"])}
+        except Exception:
+            return []
+        rows += content.deck_sentences(profile, concepts, fields, src["sentence_field"],
+                                       src.get("sentence_meaning_field", ""))
+    return rows
 
 
-def learner_name() -> str:
-    return (db.get_profile().get("name") or "").strip()
+def refill(client, model: str) -> dict:
+    """Top the stock up: deck sentences, generated warm-up sentences for the
+    items next in the schedule, and passages up to passages_in_stock. Stops at
+    the first LLM error (no network, no credits) and reports it."""
+    if not _refilling.acquire(blocking=False):
+        return {"skipped": "a refill is already running"}
+    try:
+        cfg, profile = config.load(), learner.eligible()
+        if profile is None:
+            return {"error": "no learner profile"}
+        concepts = learner._cache["concepts"]
+        _prune(profile, concepts)
+        have = {s["japanese"] for s in db.sentences()}
+        deck = [r for r in _deck_sentences(profile, concepts) if r["japanese"] not in have]
+        db.add_sentences(deck)
+        order = _item_order(profile, concepts)
+        counts: dict = {}
+        for s in db.sentences():
+            counts[s["item_id"]] = counts.get(s["item_id"], 0) + 1
+        system = content.system_prompt(profile, concepts)
+        judge = content.claude_json(client, model, content.JUDGE_SYSTEM, content.JUDGE_SCHEMA)
+        done = {"deck_sentences": len(deck), "sentences": 0, "passages": 0}
+        try:
+            wanted = [t for t in order[:cfg["sentence_items_in_stock"]] if counts.get(t["item"], 0) < 1]
+            draft = content.claude_json(client, model, system, content.SENTENCES_SCHEMA)
+            for k in range(0, len(wanted), cfg["sentence_batch"]):
+                rows = content.generate_sentences(draft, profile, wanted[k:k + cfg["sentence_batch"]], cfg,
+                                                  concepts, log=db.log_generation, judge=judge)
+                db.add_sentences(rows)
+                done["sentences"] += len(rows)
+            draft = content.claude_json(client, model, system, content.PASSAGE_SCHEMA)
+            pool_size = cfg["passage_items"] * cfg["passage_pool_factor"]
+            offset = 0
+            while len(db.unused_passages("daily")) < cfg["passages_in_stock"]:
+                # each passage draws on the next stretch of the schedule, so a week's stock varies
+                pool = (order[offset:] + order[:offset])[:pool_size]
+                offset = (offset + cfg["passage_items"]) % max(len(order), 1)
+                p = content.generate_passage(draft, profile, pool, cfg, concepts,
+                                             avoid_titles=db.recent_passage_titles(), log=db.log_generation,
+                                             judge=judge)
+                if p is None:
+                    continue
+                db.add_passage("daily", p)
+                done["passages"] += 1
+        except Exception as e:                  # no network, no credits: what's in stock still works
+            done["error"] = str(e)[:300]
+        return done
+    finally:
+        _refilling.release()
 
+
+def refill_async(client, model: str):
+    threading.Thread(target=lambda: refill(client, model), daemon=True).start()
+
+
+# ------------------------------------------------------------------ sessions
 
 def ruby(text: str, reading: str | None = None) -> list:
-    """Display tokens with furigana, as the chat shows them ([] if they can't be
-    made: the client then shows plain text)."""
+    """Display tokens with furigana ([] if they can't be made: plain text then)."""
     try:
-        return learner.tokens(text, reading) if text else []
+        return learner.tokens(text, reading or None) if text else []
     except Exception:
         return []
 
 
-def _public_plan(plan: dict) -> dict:
-    """What the client sees, with furigana tokens for every Japanese string,
-    and no right answers to the questions before they're given. (Drill answers
-    stay: without speech recognition the learner checks their own answer.)"""
-    out = {k: v for k, v in plan.items() if k not in ("questions", "drills", "scene", "exchange")}
-    out["drills"] = [{**d, "answer_tokens": ruby(d.get("answer", ""), d.get("reading") or None)}
-                     for d in plan["drills"]]
-    out["questions"] = [{**{k: v for k, v in q.items() if k != "answer"},
-                         "question_tokens": [] if q.get("fallback") else ruby(q["question"]),
-                         "option_tokens": [ruby(o) for o in q["options"]]} for q in plan["questions"]]
-    sc = plan.get("scene")
-    out["scene"] = sc and {**sc, "lines": [{**l, "tokens": ruby(l["japanese"], l.get("reading"))}
-                                           for l in sc["lines"]]}
-    ex = plan.get("exchange")
-    out["exchange"] = ex and {**ex, "tokens": ruby(ex["question"])}
+def first_limit(cfg: dict) -> float:
+    return float(db.get_setting("first_delivery_s", cfg["first_delivery_initial_s"]))
+
+
+def _warmup_queue(profile, concepts, cfg) -> list:
+    """One stored sentence per item, items in schedule order, the least-used
+    sentence of each, no sentence twice (one deck sentence can serve several
+    items); enough for the warm-up and some to spare."""
+    sentences: dict = {}
+    for s in db.sentences():
+        sentences.setdefault(s["item_id"], []).append(s)
+    out, seen = [], set()
+    for t in _item_order(profile, concepts):
+        options = sorted(sentences.get(t["item"], []), key=lambda s: (s["used_count"], s["id"]))
+        s = next((s for s in options if s["japanese"] not in seen
+                  and content.check_lines([s["japanese"]], profile, concepts).valid), None)
+        if s:
+            seen.add(s["japanese"])
+            out.append({"sentence_id": s["id"], "item_id": t["item"], "kind": t["kind"], "label": t["label"],
+                        "cue": s["english"], "answer": s["japanese"], "reading": s["reading"]})
     return out
 
 
+def new_session(kind: str = "daily") -> dict:
+    """Start a session from the stock. Never calls the LLM."""
+    cfg = config.load()
+    warning = learner.prepare_session()["warning"]
+    profile, concepts = learner.eligible(), learner._cache["concepts"]
+    passage = None
+    for p in db.unused_passages(kind):
+        if content.check_lines([l["japanese"] for l in p["lines"]], profile, concepts).valid:
+            passage = p
+            break
+    queue = _warmup_queue(profile, concepts, cfg) if kind == "daily" else []
+    st = session.start(session.PHASES if kind == "daily" else ("plan", "deliver"), 3 if kind == "daily" else 1)
+    if not queue and "warmup" in st.available:
+        st = session.degrade(st, "content", "no warm-up sentences in stock yet", drop=("warmup",))
+    if passage is None:
+        st = session.degrade(st, "content", "no message in stock: warm-up only today", drop=("plan", "deliver"))
+    if not stt.available():
+        st = session.degrade(st, "asr", "speech recognition unavailable: timing only, no transcripts")
+    limit = first_limit(cfg) if kind == "daily" else None
+    plan = {"warmup": queue, "passage": passage, "listeners": cfg["listeners"], "warning": warning,
+            "tts": tts.voicevox_up() or tts.engine_up("aivis")}
+    sid = db.create_session(kind, passage and passage["id"], limit, st.to_dict(), plan)
+    if passage:
+        db.passage_used(passage["id"])
+    if st.finished:
+        _finalize(sid)
+    return view(sid)
+
+
+def _public_plan(plan: dict) -> dict:
+    p = plan.get("passage")
+    return {**plan,
+            "warmup": [{**w, "tokens": ruby(w["answer"], w.get("reading"))} for w in plan["warmup"]],
+            "passage": p and {"title": p["title"],
+                              "lines": [{**l, "tokens": ruby(l["japanese"], l.get("reading"))} for l in p["lines"]]}}
+
+
 def view(sid: int) -> dict | None:
-    row = db.get_fluency_session(sid)
+    row = db.get_session(sid)
     if not row:
         return None
     cfg = config.load()
     st = session.SessionState.from_dict(row["state"])
-    return {"session_id": sid, "state": row["state"], "plan": _public_plan(row["plan"]),
-            "summary": row["summary"], "playback_rate": playback_rate(cfg),
-            "retell_limit": session.retell_limit(st, cfg),
-            "config": {k: cfg[k] for k in ("warmup_s", "drill_response_s", "retell_limits_s", "scene_text_shown",
-                                           "exchange_turns", "exchange_answer_limit_s")}}
+    return {"session_id": sid, "kind": row["kind"], "state": row["state"], "plan": _public_plan(row["plan"]),
+            "summary": row["summary"], "delivery_limit": session.delivery_limit(st, row["first_limit_s"], cfg),
+            "stock": stock_status(cfg),
+            "config": {k: cfg[k] for k in ("warmup_s", "warmup_response_s", "plan_s", "delivery_ratios")}}
 
 
 def act(sid: int, action: str) -> dict:
-    """complete / skip / abort, from the client."""
-    cfg = config.load()
     with _lock:
-        row = db.get_fluency_session(sid)
-        st = session.advance(session.SessionState.from_dict(row["state"]), action, cfg)
-        db.update_fluency_session(sid, state=st.to_dict())
-        if st.finished and not row["summary"]:
-            _finalize(sid, st, row["plan"])
+        row = db.get_session(sid)
+        st = session.advance(session.SessionState.from_dict(row["state"]), action)
+        db.update_session(sid, state=st.to_dict())
+    if st.finished and not row["summary"]:
+        _finalize(sid)
     return view(sid)
 
 
-def report_failure(sid: int, subsystem: str, detail: str) -> dict:
-    """The client hit a failure (the voice engine didn't play): log it and
-    carry on — the scene is shown as text."""
-    with _lock:
-        row = db.get_fluency_session(sid)
-        st = session.SessionState.from_dict(row["state"])
-        plan = row["plan"]
-        if not st.finished:
-            st = session.degrade(st, subsystem, detail)
-        if subsystem == "tts":
-            plan["listen_mode"] = "text"
-        db.update_fluency_session(sid, plan=plan, state=st.to_dict())
-    return view(sid)
+def _summary(sid: int, outcome: str) -> dict:
+    ds = db.deliveries(sid)
+    rs = db.reviews(sid)
+    keys = ("mid_clause_pauses_per_min", "articulation_rate", "speech_rate", "pauses_per_min",
+            "mean_length_of_run")
+    return {"outcome": outcome,
+            "deliveries": [{"n": d["n"], "limit_s": d["limit_s"], **{k: d["metrics"].get(k) for k in keys},
+                            "filled": d["metrics"].get("filled")} for d in ds],
+            "warmup": {"answers": len(rs), "got": sum(1 for r in rs if r["marked_ok"]),
+                       "median_onset_ms": speaking.median_onset(rs)}}
 
 
-def _asr_failed(sid: int, detail: str):
-    with _lock:
-        row = db.get_fluency_session(sid)
-        st = session.SessionState.from_dict(row["state"])
-        plan = row["plan"]
-        plan["asr"] = False
-        if not st.finished:
-            st = session.degrade(st, "asr", detail)
-        db.update_fluency_session(sid, plan=plan, state=st.to_dict())
-
-
-def _finalize(sid: int, st: session.SessionState, plan: dict):
-    """The session is over: move the playback ladder and store a summary."""
+def _finalize(sid: int):
+    """The session is over: store a summary, and set the next first-delivery length."""
     cfg = config.load()
-    answers = db.session_responses(sid, "comprehension_q")
-    accuracy = round(sum(1 for r in answers if r["correct"]) / len(answers), 3) if answers else None
-    before = playback_rate(cfg)
-    # the ladder moves on what was heard at the session's rate, not read
-    after = session.next_playback_rate(before, accuracy if plan.get("listen_mode") == "audio" else None, cfg)
-    db.set_settings({"fluency_playback_rate": after})
-    summary = {"outcome": st.phase, "comprehension_accuracy": accuracy,
-               "playback_rate": {"before": before, "after": after},
-               "retells": [a["metrics"] for a in db.attempts(sid, "retell")],
-               "skipped": st.skipped, "degraded": st.degraded}
-    db.update_fluency_session(sid, summary=summary)
-    db.end_session(sid, {"fluency": summary})
+    row = db.get_session(sid)
+    summary = _summary(sid, row["state"]["phase"])
+    if row["kind"] == "daily" and row["first_limit_s"]:
+        recent = [(d["limit_s"], d["metrics"].get("filled"))
+                  for s in db.sessions("daily", cfg["adapt_window"] * 3)
+                  for d in db.deliveries(s["id"]) if d["n"] == 1]
+        before = first_limit(cfg)
+        after = session.next_first_limit(before, recent, cfg)
+        db.set_settings({"first_delivery_s": after})
+        summary["first_delivery_s"] = {"before": before, "after": after}
+    db.update_session(sid, summary=summary, ended=True)
 
 
 # ------------------------------------------------------------------ responses
 
-def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
-          onset_s: float | None = None, self_correct: bool | None = None) -> dict:
-    """A warm-up answer: spoken (audio → voice onset and recognition) or, without
-    speech recognition, self-checked (onset_s = the first keypress)."""
+def warmup_answer(sid: int, index: int, prompt_end: float, audio: bytes | None, marked_ok: bool) -> dict:
+    """One warm-up answer: its timing from the audio (onset, stalls), your mark,
+    and the FSRS update. The audio is not kept."""
     cfg = config.load()
-    plan = db.get_fluency_session(sid)["plan"]
-    d = plan["drills"][index]
-    transcript = None
-    if audio is not None:
-        audio = stt.clip(audio, cfg["drill_response_s"])
-        # single words are hard for Whisper with no context. Its prompt: the drill's
-        # words as they're said (kana, every reading: 金 is かね and きん), and the
-        # expected answer as a hotword. That leans close calls toward the answer;
-        # a different word still comes out as itself.
-        vocab = "、".join(dict.fromkeys(r for x in plan["drills"] if x["kind"] == "word" for r in _said(x)))
+    row = db.get_session(sid)
+    w = row["plan"]["warmup"][index]
+    onset_ms, stalled = None, None
+    if audio:
+        audio = stt.clip(audio, cfg["warmup_response_s"])
         try:
-            onset_s = stt.speech_onset(audio)
-            transcript = (stt.transcribe(audio, context=vocab, hotwords="、".join(_said(d)))
-                          if onset_s is not None else "")
-        except Exception as e:
-            _asr_failed(sid, f"drill recognition failed: {e}")
-            return {"asr_failed": True, "answer": d.get("answer"), "label": d.get("label")}
-        correct = bool(transcript) and tasks.drill_correct(d, transcript, learner.eligible(), cfg,
-                                                           _readings(d.get("answer", "")))
-    else:
-        correct = self_correct
-    onset_heard = onset_s is not None
-    if onset_s is None:                           # no answer within the limit
-        onset_s, correct = cfg["drill_response_s"], False
-    ev = events.response(sid, "warmup_drill", prompt_end, prompt_end + onset_s, item_id=d["item"], correct=correct)
-    db.add_response(ev)
-    check = _audio_check(audio) if audio is not None else None
-    # what was heard, for checking recognition (the event itself has no transcript)
-    db.add_attempt(sid, "warmup_drill", index + 1, {"item": d["item"], "correct": correct,
-                                                     "latency_ms": ev.latency_ms, "audio": check},
-                   transcript=transcript or "")
-    return {"latency_ms": ev.latency_ms, "correct": correct, "transcript": transcript, "heard": onset_heard,
-            "audio": check,
-            "answer": d.get("answer"), "answer_tokens": ruby(d.get("answer", ""), d.get("reading") or None),
-            "label": d.get("label"), "cue": d.get("cue")}
+            onset = stt.speech_onset(audio)
+            onset_ms = None if onset is None else round(onset * 1000)
+            stalled = speaking.stalled(stt.speech_segments(audio, cfg["stall_ms"]), cfg["stall_ms"])
+        except Exception:
+            pass                                   # timing unavailable: the mark still counts
+    rate = speaking.rating(marked_ok, onset_ms, speaking.median_onset(db.reviews()), stalled)
+    card = db.cards().get(w["item_id"])
+    new_card, due = speaking.review(card and card["card"], rate)
+    db.set_card(w["item_id"], w["kind"], new_card, due)
+    db.add_review(sid, w["sentence_id"], w["item_id"], onset_ms, stalled, marked_ok, rate)
+    db.sentence_used(w["sentence_id"])
+    return {"onset_ms": onset_ms, "stalled": stalled, "rating": rate}
 
 
-@functools.lru_cache(maxsize=2048)
-def _readings(form: str) -> tuple:
-    """Every dictionary reading of a written form (金: かね and きん)."""
-    try:
-        return tuple(dict.fromkeys(r["reading"] for r in dictionary.search(form) if r["form"] == form)) if form else ()
-    except Exception:
-        return ()
-
-
-def _said(drill: dict) -> list:
-    """How a drill's answer may be said, as recognition should write it: a
-    katakana word as written, otherwise its readings in kana."""
-    answer = drill.get("answer", "")
-    if answer and all("ァ" <= c <= "ヺ" or c == "ー" for c in answer):
-        return [answer]
-    return list(dict.fromkeys([drill.get("reading", ""), *_readings(answer)])) or [answer]
-
-
-def present(sid: int) -> dict:
-    """The scene is being presented: log one exposure per item, once."""
-    with _lock:
-        row = db.get_fluency_session(sid)
-        plan = row["plan"]
-        if plan.get("scene") and not plan.get("presented"):
-            sc = {**plan["scene"], "id": plan["scene"].get("id")}
-            evs = events.present_scene(sid, sc, learner.eligible(), db.add_exposures)
-            plan["presented"] = True
-            db.update_fluency_session(sid, plan=plan)
-            return {"exposures": len(evs)}
-    return {"exposures": 0}
-
-
-def read_done(sid: int, displayed_ts: float, done_ts: float) -> dict:
-    """The scene was read (no voice engine): store the reading rate."""
-    plan = db.get_fluency_session(sid)["plan"]
-    text = "".join(l["japanese"] for l in plan["scene"]["lines"])
-    rate = metrics.reading_rate(text, displayed_ts, done_ts)
-    db.add_attempt(sid, "reading", 1, {"reading_rate": rate}, plan["scene"].get("id"))
-    return {"reading_rate": rate}
-
-
-def answer(sid: int, index: int, choice: int, prompt_end: float, onset: float) -> dict:
-    cfg = config.load()
-    with _lock:
-        row = db.get_fluency_session(sid)
-        plan = row["plan"]
-        q = plan["questions"][index]
-        if index in plan["answered"]:
-            return {"correct": None, "answer": q["answer"], "repeat": True}
-        plan["answered"].append(index)
-        db.update_fluency_session(sid, plan=plan)
-    correct = choice == q["answer"]
-    rate = playback_rate(cfg) if plan.get("listen_mode") == "audio" else None
-    ev = events.response(sid, "comprehension_q", prompt_end, onset, item_id=q["item"], correct=correct,
-                         playback_rate=rate)
-    db.add_response(ev)
-    return {"correct": correct, "answer": q["answer"], "latency_ms": ev.latency_ms}
-
-
-def _audio_check(audio: bytes) -> dict | None:
-    try:
-        return stt.audio_check(audio)
-    except Exception:
+def _keep_clip(sid: int, n: int, audio: bytes, cfg: dict) -> str | None:
+    """Keep a delivery's audio for calibration while fewer than the maximum are
+    kept and the learner has opted in; otherwise it is never written."""
+    if not db.get_setting("keep_calibration_clips") or db.kept_clips() >= cfg["calibration_clips_max"]:
         return None
+    os.makedirs(CLIPS, exist_ok=True)
+    path = os.path.join(CLIPS, f"{sid}-{n}.wav")
+    with open(path, "wb") as f:
+        f.write(audio)
+    return os.path.relpath(path, ROOT)
 
 
-def _speak_metrics(sid: int, audio: bytes, cfg: dict, context: str = "") -> tuple:
-    """(transcript, metrics, onset seconds); metrics None if recognition failed."""
-    try:
-        text, words = stt.transcribe_words(audio, context=context, pause_min_ms=cfg["pause_min_ms"])
-        return text, metrics.speaking_metrics(words, cfg["pause_min_ms"]), stt.speech_onset(audio)
-    except Exception as e:
-        _asr_failed(sid, f"recognition failed: {e}")
-        return "", None, None
-
-
-def retell(sid: int, audio: bytes, prompt_end: float) -> dict:
-    """One retell attempt, cut at its hard limit; its metrics vs. the previous attempt."""
+def delivery(sid: int, audio: bytes) -> dict:
+    """One delivery, cut at its hard limit, measured from its audio."""
     cfg = config.load()
-    row = db.get_fluency_session(sid)
+    row = db.get_session(sid)
     st = session.SessionState.from_dict(row["state"])
-    if st.phase != "retell":
-        raise ValueError(f"not retelling (phase {st.phase})")
-    attempt, limit = st.retell + 1, session.retell_limit(st, cfg)
-    audio = stt.clip(audio, limit)
-    text, m, onset = _speak_metrics(sid, audio, cfg) if row["plan"].get("asr", True) else ("", None, None)
-    previous = [a for a in db.attempts(sid, "retell")]
-    scene_id = (row["plan"].get("scene") or {}).get("id")
-    if m is not None:
-        db.add_attempt(sid, "retell", attempt, m, scene_id, text)
-    if onset is not None:
-        db.add_response(events.response(sid, "retell", prompt_end, prompt_end + onset))
-    return {"attempt": attempt, "limit_s": limit, "transcript": text, "metrics": m, "audio": _audio_check(audio),
+    if st.phase != "deliver":
+        raise ValueError(f"not delivering (phase {st.phase})")
+    n, limit = st.delivered + 1, session.delivery_limit(st, row["first_limit_s"], cfg)
+    if limit:
+        audio = stt.clip(audio, limit)
+    try:
+        heard = stt.transcribe_delivery(audio, cfg["pause_min_ms"])
+    except Exception as e:                       # no transcript: timing from VAD alone
+        with _lock:
+            fresh = session.SessionState.from_dict(db.get_session(sid)["state"])
+            db.update_session(sid, state=session.degrade(fresh, "asr", f"recognition failed: {e}").to_dict())
+        heard = {"segments": stt.speech_segments(audio, cfg["pause_min_ms"]), "words": [], "text": "",
+                 "confidence": None}
+    m = metrics.delivery_metrics(heard["segments"], heard["words"], limit, cfg["pause_min_ms"])
+    listeners = row["plan"]["listeners"]
+    db.add_delivery(sid, n, listeners[(n - 1) % len(listeners)] if listeners else None, limit, heard["text"],
+                    heard["confidence"], m, _keep_clip(sid, n, audio, cfg))
+    previous = [d for d in db.deliveries(sid) if d["n"] < n]
+    return {"n": n, "limit_s": limit, "transcript": heard["text"], "metrics": m,
             "previous": previous[-1]["metrics"] if previous else None}
-
-
-def exchange(sid: int, audio: bytes, prompt_end: float, client, model: str) -> dict:
-    """One exchange turn: the learner's answer (metrics), then the character's
-    validated reply."""
-    cfg = config.load()
-    row = db.get_fluency_session(sid)
-    plan, st = row["plan"], session.SessionState.from_dict(row["state"])
-    if st.phase != "exchange":
-        raise ValueError(f"not in the exchange (phase {st.phase})")
-    turn = st.turn + 1
-    last = turn >= cfg["exchange_turns"]
-    audio = stt.clip(audio, cfg["exchange_answer_limit_s"])
-    speaker = plan["exchange"]["speaker"]
-    history = plan["exchange_log"] or [(speaker, plan["exchange"]["question"])]
-    text, m, onset = _speak_metrics(sid, audio, cfg, context=history[-1][1])
-    scene_id = (plan.get("scene") or {}).get("id")
-    if m is not None:
-        db.add_attempt(sid, "exchange_turn", turn, m, scene_id, text)
-    if onset is not None:
-        db.add_response(events.response(sid, "exchange_turn", prompt_end, prompt_end + onset))
-    profile, concepts = learner.eligible(), learner._cache["concepts"]
-    names = set(plan["scene"].get("cast", [])) | ({learner_name()} - {""})
-    draft = tasks.claude_json(client, model, scene.scene_system_prompt(profile, concepts), tasks.REPLY_SCHEMA)
-    entries = []
-    reply = tasks.generate_reply(draft, plan["scene"], speaker, history, text, last, profile, cfg,
-                                 names=names, concepts=concepts, log=entries.append)
-    for e in entries:
-        db.log_generation({**e, "scene_id": scene_id})
-    with _lock:
-        row = db.get_fluency_session(sid)
-        row["plan"]["exchange_log"] = history + [("Learner", text), (speaker, reply["reply"])]
-        db.update_fluency_session(sid, plan=row["plan"])
-    previous = db.attempts(sid, "exchange_turn")
-    return {"turn": turn, "last": last, "transcript": text, "metrics": m, "speaker": speaker,
-            "reply": reply["reply"], "reply_tokens": ruby(reply["reply"]), "english": reply["english"],
-            "reply_status": reply["status"], "audio": _audio_check(audio),
-            "previous": previous[-2]["metrics"] if m is not None and len(previous) > 1 else None}

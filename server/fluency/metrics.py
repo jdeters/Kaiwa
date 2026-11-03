@@ -1,23 +1,14 @@
-"""R4: fluency measurement.
+"""Fluency measurement, from audio timing first.
 
-Utterance-fluency measures (Segalowitz 2010; the pause-threshold literature),
-computed from speech-recognition word timestamps and UniDic kana readings.
+Utterance-fluency measures (Segalowitz 2010; Suzuki, Kormos & Uchihara 2021):
+mid-clause pause rate and articulation rate are the primary ones. Pauses and
+speaking time come from Silero VAD speech stretches, never from the
+transcript (speech recognition is not trusted as a record of what was said).
+The transcript adds morae (from UniDic kana readings, so they follow
+pronunciation: 今日 is キョウ, 2 morae) and where each pause falls.
 
-Speaking, from the words of one attempt [{"word", "start", "end"}] (seconds):
-  speech_rate            morae ÷ total time, pauses included (morae/s)
-  articulation_rate      morae ÷ time spent speaking, silent pauses excluded
-  silent_pause_count     gaps between consecutive words ≥ pause_min_ms
-  mean_pause_ms          mean length of those gaps
-  mid_clause_pause_ratio share of silent pauses not at a clause boundary
-  mean_length_of_run     mean morae per run (speech between two silent pauses)
-  filled_pause_count     えーと, えっと, あの, その, まあ, うーん. UNRELIABLE:
-                         Whisper often drops fillers, so this undercounts.
-
-Receptive: reading_rate (morae ÷ seconds from display to "done") and
-listening_rate_threshold (the fastest playback rate still understood).
-
-Morae come from each token's kana reading, so they follow pronunciation, not
-spelling: 今日 counts キョウ = 2, not the two kanji.
+Filled pauses (えーと, あの…) are counted when recognized but never scored:
+Whisper drops most of them.
 """
 from ..learner import morph
 
@@ -120,17 +111,46 @@ def _align(words: list) -> tuple[list, list]:
     return toks, owner
 
 
-def speaking_metrics(words: list, pause_min_ms: int) -> dict:
-    """Fluency measures of one spoken attempt. words: [{"word", "start", "end"}]
-    in seconds, in order (faster-whisper word timestamps)."""
+# ------------------------------------------------------------------ deliveries
+
+def delivery_metrics(segments: list, words: list, limit_s: float | None, pause_min_ms: int) -> dict:
+    """Fluency measures of one delivery. Timing comes from the audio alone:
+    segments = VAD speech stretches [(start, end)] split at every silence of at
+    least pause_min_ms, so every gap between them is a silent pause. The
+    transcript (words, snapped to those stretches) adds only what audio can't:
+    morae, and where each pause falls (inside a clause or at its boundary).
+    Without a transcript those are None.
+
+      speaking_time_s         phonation time: the stretches added up
+      span_s                  first speech to last
+      filled                  last speech ÷ the time limit (how much of it was used)
+      pauses_per_min          silent pauses per minute of span
+      mid_clause_pauses_per_min    pauses not at a clause boundary (primary)
+      boundary_pauses_per_min      pauses at a clause boundary (planning; secondary)
+      articulation_rate       morae ÷ phonation time (primary)
+      speech_rate             morae ÷ span
+      mean_length_of_run      morae per run between pauses
+    """
+    out = {"speaking_time_s": 0.0, "span_s": 0.0, "filled": 0.0, "pause_count": 0, "pauses_per_min": None,
+           "mean_pause_ms": None, "mid_clause_pauses_per_min": None, "boundary_pauses_per_min": None,
+           "morae": None, "articulation_rate": None, "speech_rate": None, "mean_length_of_run": None,
+           "filled_pause_count": None}
+    if not segments:
+        return out
+    gaps = [(a[1], b[0]) for a, b in zip(segments, segments[1:])]
+    phon = sum(e - s for s, e in segments)
+    span = segments[-1][1] - segments[0][0]
+    minutes = span / 60 if span > 0 else None
+    out.update(speaking_time_s=round(phon, 3), span_s=round(span, 3),
+               filled=round(min(segments[-1][1] / limit_s, 1.0), 3) if limit_s else None,
+               pause_count=len(gaps),
+               pauses_per_min=round(len(gaps) / minutes, 2) if minutes else None,
+               mean_pause_ms=round(sum(b - a for a, b in gaps) / len(gaps) * 1000, 1) if gaps else None)
     words = [w for w in words if w.get("word", "").strip()]
     if not words:
-        return {"morae": 0, "speaking_time_s": 0.0, "speech_rate": None, "articulation_rate": None,
-                "silent_pause_count": 0, "mean_pause_ms": None, "mid_clause_pause_ratio": None,
-                "mean_length_of_run": None, "filled_pause_count": 0, "filled_pauses_reliable": False}
+        return out
     toks, owner = _align(words)
-    morae_of = [0] * len(words)
-    last_tok = [None] * len(words)                 # index of each word's last token
+    morae_of, last_tok = [0] * len(words), [None] * len(words)
     fillers = 0
     for k, (t, i) in enumerate(zip(toks, owner)):
         morae_of[i] += count_morae(t.kana)
@@ -139,49 +159,18 @@ def speaking_metrics(words: list, pause_min_ms: int) -> dict:
         if t.surface in _FILLERS_ALWAYS or (
                 t.surface in _FILLERS_UNLESS_NOUN and not (nxt and nxt.pos1 in ("名詞", "代名詞"))):
             fillers += 1
-    pauses, boundary_pauses, runs, run = [], 0, [], 0
-    for i, w in enumerate(words):
-        run += morae_of[i]
-        if i + 1 == len(words):
-            break
-        gap_ms = (words[i + 1]["start"] - w["end"]) * 1000
-        if gap_ms >= pause_min_ms:
-            pauses.append(gap_ms)
-            if last_tok[i] is not None and is_clause_boundary(toks, last_tok[i]):
-                boundary_pauses += 1
-            runs.append(run)
-            run = 0
-    runs.append(run)
-    total = words[-1]["end"] - words[0]["start"]
-    speaking = total - sum(pauses) / 1000
+    boundary = 0
+    for start, _ in gaps:
+        # the word that ends where this pause starts (words are snapped to the stretches)
+        i = max((j for j, w in enumerate(words) if w["end"] <= start + 0.05), default=None)
+        if i is not None and last_tok[i] is not None and is_clause_boundary(toks, last_tok[i]):
+            boundary += 1
     morae = sum(morae_of)
-    return {
-        "morae": morae,
-        "speaking_time_s": round(total, 3),
-        "speech_rate": round(morae / total, 3) if total > 0 else None,
-        "articulation_rate": round(morae / speaking, 3) if speaking > 0 else None,
-        "silent_pause_count": len(pauses),
-        "mean_pause_ms": round(sum(pauses) / len(pauses), 1) if pauses else None,
-        "mid_clause_pause_ratio": round((len(pauses) - boundary_pauses) / len(pauses), 3) if pauses else None,
-        "mean_length_of_run": round(sum(runs) / len(runs), 3),
-        "filled_pause_count": fillers,
-        "filled_pauses_reliable": False,          # Whisper often drops fillers
-    }
-
-
-# ------------------------------------------------------------------ receptive
-
-def reading_rate(text: str, displayed_ts: float, done_ts: float) -> float | None:
-    """Morae per second from showing the text to the learner marking "done"."""
-    seconds = done_ts - displayed_ts
-    return round(text_morae(text) / seconds, 3) if seconds > 0 else None
-
-
-def listening_rate_threshold(trials, gate: float) -> float | None:
-    """The fastest playback rate at which comprehension accuracy is ≥ gate.
-    trials: [(playback_rate, correct: bool)]. None if no rate reaches the gate."""
-    by_rate: dict = {}
-    for rate, correct in trials:
-        by_rate.setdefault(round(rate, 3), []).append(bool(correct))
-    passing = [r for r, results in by_rate.items() if sum(results) / len(results) >= gate]
-    return max(passing) if passing else None
+    out.update(morae=morae,
+               articulation_rate=round(morae / phon, 3) if phon > 0 else None,
+               speech_rate=round(morae / span, 3) if span > 0 else None,
+               mean_length_of_run=round(morae / (len(gaps) + 1), 2),
+               mid_clause_pauses_per_min=round((len(gaps) - boundary) / minutes, 2) if minutes else None,
+               boundary_pauses_per_min=round(boundary / minutes, 2) if minutes else None,
+               filled_pause_count=fillers)
+    return out

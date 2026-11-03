@@ -1,46 +1,25 @@
-# Kaiwa 会話 — conversation practice within what you've learned
+# Kaiwa 会話 — speaking fluency on Japanese you already know
 
-A Japanese conversation partner that only uses the vocabulary and grammar you
-actually know. It reads your Anki decks and your textbook progress, and every
-reply is checked against them before you see it.
+A daily ~10-minute speaking session that makes the Japanese you've already
+learned (from Anki and your textbook) come out faster and more smoothly. It
+follows the research on fluency development: short, repeated, timed speaking
+on fully known material, scored from audio timing. How and why: [FLUENCY.md](FLUENCY.md).
 
-- **Your vocabulary**: imported from Anki through AnkiConnect: the cards you've
-  studied, plus every word from the textbook lessons you've studied.
+- **Warm-up (2 min)**: an English cue, you say the Japanese aloud, then hear and
+  see the model and mark yourself. Each word and grammar point gets its own
+  speaking schedule (FSRS), separate from Anki's.
+- **One story, told three times**: read and hear a short story once, then tell
+  it in your own words to three listeners, with 100%, 75%, then 50% of the time.
+- **Measured from audio**: pauses, mid-clause pauses and articulation rate come
+  from voice-activity timing, not from what speech recognition thinks you said.
+- **Only what you know**: everything you practise is checked word by word and
+  pattern by pattern against your Anki cards and textbook lessons, then by a
+  native-editor pass, before it's stored. Practice material is made ahead of
+  time, so a session needs no network.
 - **Your grammar**: the app has its own grammar scheme; each textbook maps its
-  lessons onto it. Pick the lessons you've studied in any of the mapped books
-  (currently *Japanese for Busy People I*, Revised 4th Edition, Kana Version),
-  and turn single grammar points on or off in Settings → Grammar. A new book is
-  one mapping file in [content/textbooks/](content/textbooks/).
-- **Checked replies**: Claude drafts each reply. A checker (UniDic morphology
-  plus grammar rules) rejects anything outside what you know, and Claude
-  rewrites it with specific feedback.
-- **Kanji with furigana**: chat replies use normal kanji with readings above
-  (corrected by the model where the dictionary misreads). Plain-text places
-  without furigana (corrections, hints, reports) show unlearned kanji as kana,
-  and kanji typing suggestions offer only kanji you've learned in Anki.
-
-**Speaking progress**: every message you send is analyzed for which of your
-known words and grammar you produced on your own (as opposed to echoing your
-partner, using a hint, or with a mistake), typed or spoken. Progress → Speaking
-shows what you've actually said and what you've studied but never used.
-
-**Speaking practice**: each word and grammar point gets a speaking schedule
-(using it on your own pushes it out; a mistake brings it back). Every
-conversation gets a few targets: recent mistakes, items due, or things you've
-never said. Your partner steers toward them without saying the target words
-itself, and the session report shows which you hit. **Practice** goes a step further:
-it designs a short scene around your targets and opens with the situation in
-English (what you want to get across, never the Japanese), so the targets are
-the natural thing to say.
-
-Modes: free chat, 36 roleplay scenes plus custom scenes. Speak instead of
-typing: tap the mic, talk, and when you pause your words land in the text box to
-check and send (the reply is spoken back if auto-play is on). No
-Japanese keyboard needed: type romaji and it becomes kana as you type, then
-pick kanji for the words whose kanji you've learned (Tab or click), which is
-also kanji recall practice. Also:
-corrections of what you write, suggested replies (filtered to what you could
-say), translations, tap-a-word lookups, session reports, and progress tracking.
+  lessons onto it. Pick the lessons you've studied (currently *Japanese for
+  Busy People I*, Revised 4th Edition, Kana Version) in Settings → Grammar. A
+  new book is one mapping file in [content/textbooks/](content/textbooks/).
 
 ## Setup
 
@@ -69,10 +48,10 @@ keep a deck's words after deleting it from Anki, export it first:
 ```
 
 Voice: speech recognition is [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-running locally: the medium model by default (~3.5 s per reply on a laptop
-CPU), given your partner's last line as context. `KAIWA_WHISPER_MODEL=small`
-is about twice as fast but much less reliable on noisy or accented speech. The partner's voice is
-the [VOICEVOX](https://voicevox.hiroshiba.jp/) engine, also local.
+running locally (the medium model by default), with Silero VAD for timing.
+`KAIWA_WHISPER_MODEL=small` is about twice as fast but much less reliable on
+noisy or accented speech. Model audio is the [VOICEVOX](https://voicevox.hiroshiba.jp/)
+engine, also local.
 `--with-voicevox` downloads the Linux x64 build (~1.8 GB); on other platforms,
 unzip the engine for your OS into `vendor/`.
 
@@ -92,28 +71,32 @@ unzip the engine for your OS into `vendor/`.
 | Grammar concepts (textbook-independent) | [content/grammar/concepts.yaml](content/grammar/concepts.yaml) |
 | Textbook lesson → concept mapping | [content/textbooks/](content/textbooks/) |
 | Anki import, learner profile | [server/learner/profile.py](server/learner/profile.py) |
-| Grammar detection, checker | [server/learner/grammar.py](server/learner/grammar.py), [validator.py](server/learner/validator.py) |
-| Draft → check → repair loop | [server/learner/generate.py](server/learner/generate.py) |
-| Kana/kanji display | [server/learner/display.py](server/learner/display.py) |
-| Speaking progress (what you produced) | [server/learner/production.py](server/learner/production.py) |
-| Practice scheduling and targets | [server/learner/practice.py](server/learner/practice.py) |
+| What counts as known | [server/fluency/eligibility.py](server/fluency/eligibility.py) |
+| Grammar detection, the validation gate | [server/learner/grammar.py](server/learner/grammar.py), [validator.py](server/learner/validator.py) |
+| Content generation and checking | [server/fluency/content.py](server/fluency/content.py) |
+| Speaking schedule | [server/fluency/speaking.py](server/fluency/speaking.py) |
+| Measurement | [server/fluency/metrics.py](server/fluency/metrics.py), [server/stt.py](server/stt.py) |
+| Session | [server/fluency/session.py](server/fluency/session.py), [service.py](server/fluency/service.py) |
+| Settings (all thresholds) | [content/fluency.yaml](content/fluency.yaml) |
 | Web app | [server/main.py](server/main.py), [web/](web/) |
 
 Command-line tools:
 
 ```bash
 .venv/bin/python -m server.learner check "昨日、映画を見ました。"   # check a sentence
-.venv/bin/python -m server.learner chat cafe -v                   # text chat in the terminal
-.venv/bin/python -m server.learner eval                           # compliance/latency/cost evaluation
+.venv/bin/python -m server.fluency refill                         # make practice material now
+.venv/bin/python -m server.fluency stock                          # see what's in stock
 .venv/bin/python -m pytest tests/
 ```
 
 ## Your data
 
-Sessions, corrections, and settings live in `data/kaiwa.db`; your learner
-profile is `data/learner_profile.json`. Settings → Your data handles export,
-import, and automatic backups. Your messages are sent to Anthropic's API to
-generate replies.
+Sessions, speaking cards, practice material and settings live in
+`data/kaiwa.db`; your learner profile is `data/learner_profile.json`. Settings →
+Your data handles export, import, and automatic backups. Recordings stay on
+this computer and are deleted after measuring unless you choose to keep some
+for calibration. Your vocabulary and grammar lists are sent to Anthropic's API
+to generate practice material; your speech is not.
 
 ## Credits & licenses
 
@@ -129,7 +112,7 @@ Built on [Kaiwa](https://github.com/yeshsanchez/Kaiwa) by yeshsanchez
 - [VOICEVOX](https://voicevox.hiroshiba.jp/): generated audio must be credited
   per each voice library's terms (e.g. `VOICEVOX:四国めたん`)
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT), Whisper models by OpenAI (MIT)
-- Romaji → kana typing: [WanaKana](https://github.com/WaniKani/WanaKana) (MIT)
+- Speaking schedule: [FSRS](https://github.com/open-spaced-repetition/py-fsrs) (MIT)
 - Icons: [Lucide](https://lucide.dev) (ISC) ·
   QR: [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT)
 

@@ -537,3 +537,11 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 #flu-body .tok:hover { background: none; }
 .flu-drills td.good { color: var(--green); }
 .flu-drills td.miss { color: var(--accent); }
+.home-stock { margin-top: 12px; }
+.flu-deliver { text-align: left; }
+.flu-listener { width: 72px; height: 72px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  font-size: 2rem; font-weight: 700; color: #fff; margin: 0 auto; }
+.flu-listener.l0 { background: var(--indigo); }
+.flu-listener.l1 { background: var(--green); }
+.flu-listener.l2 { background: var(--amber); }
+.flu-answer { margin-top: 10px; }

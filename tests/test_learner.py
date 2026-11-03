@@ -4,7 +4,7 @@ Run: .venv/bin/python -m pytest tests/
 """
 import pytest
 
-from server.learner import display, grammar, ime, morph, validator
+from server.learner import display, grammar, morph, validator
 from server.learner.profile import Profile, entry_variants
 
 
@@ -116,135 +116,31 @@ def test_display_ignores_unalignable_reading(profile):
     assert r.display == "映画を見ました。"
 
 
-def test_ime_offers_only_learned_kanji(profile):
-    # fixture kanji: 映画, 見る, 飲む — 食べる is a known word but not a known kanji spelling
-    t = ime.table(profile)
-    assert t["えいが"] == ["映画"]
-    assert t["のみ"] == ["飲み"] and t["のま"] == ["飲ま"] and t["のむ"] == ["飲む"]
-    assert t["み"] == ["見"]
-    assert "たべ" not in t and "たべる" not in t
-
-
-def test_ime_conjugation_stems():
-    snap = {"textbook": "jfbp-r4-kana", "lesson": 10, "grammar": [], "words": [], "phrases": [],
-            "kanji_words": {"食べる": "Core 2000", "高い": "Core 2000", "来る": "Core 2000",
-                            "何": "Core 2000", "私": "Core 2000"},
-            # the deck's readings, where UniDic's differ (何 なん, 私 わたくし)
-            "kanji_readings": {"何": "なに", "私": "わたし"}}
-    t = ime.table(Profile(snap))
-    assert t["たべ"] == ["食べ"]
-    assert t["たかく"] == ["高く"] and t["たかか"] == ["高か"]    # 高くない / 高かった
-    assert t["き"] == ["来"] and t["こ"] == ["来"]
-    assert "何" in t["なに"] and "何" in t["なん"]
-    assert t["わたし"] == ["私"]     # the whole word, not 私 for the し
-
-
-# ------------------------------------------------------------- production tracking
-
-def _obs(profile, text, **kw):
-    from server.learner import production
-    return {(o.kind, o.item): o.outcome for o in production.observe(text, profile, **kw)}
-
-
-def test_production_independent_use(profile):
-    o = _obs(profile, "昨日、友達と映画を見ました。")
-    assert o[("word", "見る")] == "independent" and o[("word", "映画")] == "independent"
-    assert o[("grammar", "verb.mashita")] == "independent"
-    assert o[("grammar", "particle.wo.object")] == "independent"
-    assert ("grammar", "particle.ni.destination") not in o      # ambiguous particles skipped
-
-
-def test_production_echo_hint_error(profile):
-    o = _obs(profile, "コーヒーを飲みます。", prev_partner="何を飲みますか。")
-    assert o[("word", "飲む")] == "echo"                         # partner just said it
-    o = _obs(profile, "コーヒーを飲みます。", hint=True)
-    assert set(o.values()) == {"hint"}
-    o = _obs(profile, "コーヒーが飲みました。",
-             errors=[{"wrong": "コーヒーが", "right": "コーヒーを"}])
-    assert o[("word", "飲む")] == "independent"                  # the particle was wrong, not 飲む
-    assert o[("grammar", "verb.mashita")] == "independent"
-
-
-def test_production_flags_wrong_form(profile):
-    o = _obs(profile, "昨日、映画を見ます。", errors=[{"wrong": "みます", "right": "みました"}])
-    assert o[("grammar", "verb.masu")] == "error"
-
-
 def test_word_key_uses_kanji_spelling_for_katakana_lemmas():
     assert [t.key for t in morph.tokenize("金")] == ["金"]       # UniDic lemma is キン
     assert [t.key for t in morph.tokenize("テレビ")] == ["テレビ"]  # real katakana words stay
 
 
-# ------------------------------------------------------------- practice scheduling
-
-def test_practice_report():
-    from server.learner import practice
-    targets = [{"kind": "word", "item": "飲む"}, {"kind": "grammar", "item": "verb.mashita"},
-               {"kind": "word", "item": "見る"}, {"kind": "word", "item": "行く"}]
-    obs = [("word", "飲む", "independent"), ("grammar", "verb.mashita", "error"),
-           ("word", "見る", "echo")]
-    assert [r["result"] for r in practice.report(targets, obs)] == ["hit", "tried", "assisted", "missed"]
+def _words(profile, text):
+    return {w for *_, w in profile.word_spans(morph.tokenize(text))}
 
 
-def test_salvage_keeps_only_valid_sentences(profile):
-    from server.learner import generate
-    p = generate.Partner.__new__(generate.Partner)   # no API client needed for _salvage
-    p.profile, p.concepts, p.avoid = profile, grammar.load_concepts(), set()
-    drafts = [{"japanese": "そうですか。昨日は寒かったですか。"},   # adjective past: not learned
-              {"japanese": "昨日、映画を見ましたか。"}]
-    assert p._salvage(drafts) == "そうですか。昨日、映画を見ましたか。"
-    assert p._salvage([{"japanese": "寒かったです。"}]) == "そうですか。"
+def _grammar(text):
+    return {o for h in grammar.detect(morph.tokenize(text)) for o in h.options}
 
 
-def test_partner_may_not_say_unproduced_word_targets(profile):
-    from server.learner import generate
-    p = generate.Partner.__new__(generate.Partner)
-    p.profile, p.concepts, p.avoid = profile, grammar.load_concepts(), {"映画"}
-    assert p._target_violations("映画を見ましたか。")             # says the target: rejected
-    assert not p._target_violations("昨日、何を見ましたか。")       # asks for it: fine
-    assert p._salvage([{"japanese": "そうですか。映画は好きですか。"},
-                       {"japanese": "昨日、何を見ましたか。"}]) == "そうですか。昨日、何を見ましたか。"
+def test_onegaishimasu_is_grammar(profile):
+    assert "request.onegaishimasu" in _grammar("コーヒーをお願いします。")
 
 
-def test_onegaishimasu_is_grammar_not_the_word_negau(profile):
-    o = _obs(profile, "コーヒーをお願いします。")
-    assert o[("grammar", "request.onegaishimasu")] == "independent"
-    assert ("word", "願う") not in o
-
-
-def test_particles_resolved_by_labeled_use(profile):
-    o = _obs(profile, "友達と家で映画を見ました。",
-             particles=[{"particle": "と", "use": "to.with"}, {"particle": "で", "use": "de.location"}])
-    assert o[("grammar", "particle.to.with")] == "independent"
-    assert o[("grammar", "particle.de.location")] == "independent"
-    o = _obs(profile, "友達と家で映画を見ました。")        # unlabeled: token cues resolve these
-    assert o[("grammar", "particle.de.location")] == "independent"
-    o = _obs(profile, "田中さんと鈴木さんは学生です。")    # と between two people: and? with? not guessed
-    assert ("grammar", "particle.to.and") not in o and ("grammar", "particle.to.with") not in o
-
-
-def test_possibly_misheard_words_are_left_out(profile):
-    # the corrector flagged a garbled word whose best guess is えいが: it isn't counted
-    o = _obs(profile, "昨日、映画を見ました。", uncertain=["えいが"])
-    assert ("word", "映画") not in o and ("word", "見る") in o
-
-
-def test_grammar_inside_a_misheard_stretch_is_left_out(profile):
-    o = _obs(profile, "九時に行きました。", uncertain=["九時に行きました"],   # as in the sentence
-             particles=[{"particle": "に", "use": "ni.time"}])
-    assert ("grammar", "particle.ni.time") not in o and ("grammar", "verb.mashita") not in o
-
-
-def test_misheard_exclusion_is_positional(profile):
-    # only the guessed stretch is left out; the に in 家に was heard fine
-    o = _obs(profile, "家に帰りました。映画に行きました。", uncertain=["えいがに"],
-             particles=[{"particle": "に", "use": "ni.destination"}, {"particle": "に", "use": "ni.destination"}])
-    assert o.get(("grammar", "particle.ni.destination")) == "independent"
-    assert ("word", "映画") not in o and o[("word", "家")] == "independent"
+def test_particles_resolved_by_token_cues():
+    assert "particle.de.location" in _grammar("友達と家で映画を見ました。")
+    g = _grammar("田中さんと鈴木さんは学生です。")    # と between two people: and? with? not narrowed
+    assert {"particle.to.and", "particle.to.with"} <= g
 
 
 def test_build_drops_misparsed_pieces_of_kana_entries(mock_anki):
-    from server.learner import anki, profile as P
+    from server.learner import profile as P
     note = iter(range(1, 100))
 
     def card(fields, deck, typ=2):
@@ -278,21 +174,7 @@ def test_chat_bubbles_keep_all_kanji_with_furigana(profile):
     assert {"t": "山", "r": "さん"} in [s for t in display.kaiwa_tokens(r) for s in t["ruby"]]
 
 
-def test_ime_single_kanji_by_attested_reading():
-    if not ime._kanjidic():
-        pytest.skip("KANJIDIC2 not downloaded (./setup.sh)")
-    snap = {"textbook": "jfbp-r4-kana", "lesson": 10, "grammar": [], "words": [], "phrases": [],
-            "kanji_words": {"来年": "Core 2000", "来る": "Core 2000"}}
-    t = ime.table(Profile(snap))
-    assert t["らいねん"] == ["来年"]
-    assert "来" in t["らい"]               # attested by 来年, so 来週 can be typed らい+しゅう
-    assert "来" not in t.get("たい", [])   # a rare reading of 来, not attested: left out
-
-
-
 def test_kana_words_in_their_kanji_spelling(monkeypatch):
-    if not ime._kanjidic():
-        pytest.skip("KANJIDIC2 not downloaded (./setup.sh)")
     from server import dictionary
     from server.learner import profile as P
     monkeypatch.setattr(dictionary, "spellings", lambda: {
@@ -313,10 +195,6 @@ def test_kana_words_in_their_kanji_spelling(monkeypatch):
     p = Profile(snap)
     assert validator.validate("明日、何曜日", p).ok           # UniDic: あす, なんようひ
     assert [w for *_, w in p.word_spans(morph.tokenize("明日"))] == ["reading:あした"]
-    t = ime.table(p)
-    assert t["にほん"] == ["日本"]          # both kanji learned
-    assert "日" in t["に"]                  # 日本 − 本 ほん: に, a shortened にち
-    assert "あした" not in t                # 明 isn't learned
 
 
 def test_spaced_words_trusts_the_textbook_spacing():
@@ -330,7 +208,7 @@ def test_spaced_words_trusts_the_textbook_spacing():
 
 
 def test_split_compounds_are_one_tracked_word(mock_anki):
-    from server.learner import anki, production, profile as P
+    from server.learner import profile as P
     note = iter(range(1, 100))
 
     def card(w, r, m):
@@ -345,20 +223,17 @@ def test_split_compounds_are_one_tracked_word(mock_anki):
     assert "土曜日" in p.word_list() and "土曜" not in p.word_list()   # 土曜日 → 土曜 + 日
     assert p.lemmas["土曜日"]["meaning"] == "Saturday"
     assert validator.validate("土曜日に友達と行きます。", p).violations[0].text == "行き"  # pieces license
-    obs = production.observe("土曜日に友達と。", p)
-    assert {(o.item, o.surface) for o in obs if o.kind == "word"} == {("土曜日", "土曜日"), ("友達", "友達")}
+    assert _words(p, "土曜日に友達と。") == {"土曜日", "友達"}
 
 
 def test_card_readings_track_as_the_same_word():
-    from server.learner import production
     snap = {"textbook": "jfbp-r4-kana", "lesson": 10, "grammar": [], "phrases": [],
             "words": [_word("家", "いえ"), _word("reading:うち", "うち"), _word("百", "ひゃく"),
                       _word("reading:ひゃく", "ひゃく"), _word("reading:とき", "とき")],
             "kanji_words": {"家": "Core 2000"},
             "kanji_readings": {"家": "うち", "百": "ひゃく", "時": "とき"}}
     p = Profile(snap)
-    said = lambda text: {o.item for o in production.observe(text, p) if o.kind == "word"}
-    assert said("うち") == said("家") == {"家"}        # UniDic reads 家 いえ, the card うち
+    assert _words(p, "うち") == _words(p, "家") == {"家"}        # UniDic reads 家 いえ, the card うち
     assert not {"reading:うち", "百", "reading:ひゃく", "reading:とき"} & set(p.word_list())
 
 

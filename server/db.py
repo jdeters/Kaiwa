@@ -1,12 +1,19 @@
-"""SQLite persistence for Kaiwa: profile, sessions, messages, mistakes.
+"""SQLite persistence for Kaiwa: the profile and the fluency practice record.
 
-What the learner knows lives in the learner profile (data/learner_profile.json),
-not here; flashcards stay in Anki."""
+What the learner knows lives in the learner profile (data/learner_profile.json)
+and in Anki; this holds what happens in practice: speaking cards, the content
+stock, sessions, warm-up reviews and deliveries.
+
+A database from before the North Star redesign (it has a `messages` table) is
+archived as a file next to it on first start, and a fresh one is created with
+the same profile and settings.
+"""
 import json
 import os
+import shutil
 import sqlite3
 import time
-from datetime import date, timedelta
+from datetime import date
 
 # KAIWA_DB points at another database (tests, experiments) without touching yours.
 DB_PATH = os.environ.get("KAIWA_DB") or os.path.join(
@@ -19,108 +26,90 @@ CREATE TABLE IF NOT EXISTS profile (
     interests TEXT DEFAULT '',
     settings TEXT DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS speaking_cards (    -- one FSRS card per item, for speaking (not Anki's)
+    item_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,            -- word | grammar | chunk
+    card TEXT NOT NULL,            -- JSON: fsrs.Card.to_dict()
+    due REAL NOT NULL,             -- epoch seconds
+    reviews INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sentences (         -- warm-up sentences, validated ahead of time
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id TEXT NOT NULL,
+    japanese TEXT NOT NULL,
+    reading TEXT,
+    english TEXT NOT NULL,
+    source TEXT NOT NULL,          -- deck | generated
+    created_at REAL NOT NULL,
+    used_count INTEGER NOT NULL DEFAULT 0,
+    last_used REAL
+);
+CREATE INDEX IF NOT EXISTS sentences_item ON sentences(item_id);
+CREATE TABLE IF NOT EXISTS passages (          -- messages to retell, validated ahead of time
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,            -- daily | probe
+    title TEXT,
+    lines TEXT NOT NULL,           -- JSON [{japanese, reading, english}]
+    items TEXT NOT NULL,           -- JSON: the item ids it uses
+    created_at REAL NOT NULL,
+    used_at REAL
+);
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    mode TEXT NOT NULL,
-    scenario_id TEXT,
-    scenario TEXT,             -- JSON of scenario/custom roleplay used
+    kind TEXT NOT NULL,            -- daily | probe | baseline
+    passage_id INTEGER,
+    first_limit_s REAL,
     started_at REAL NOT NULL,
     ended_at REAL,
-    summary TEXT,              -- JSON summary
-    targets TEXT               -- JSON practice targets (learner/practice.py)
+    state TEXT,                    -- JSON: fluency/session.py SessionState
+    plan TEXT,                     -- JSON: warm-up queue, passage, listeners
+    summary TEXT                   -- JSON
 );
-CREATE TABLE IF NOT EXISTS messages (
+CREATE TABLE IF NOT EXISTS warmup_reviews (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER NOT NULL REFERENCES sessions(id),
-    role TEXT NOT NULL,
-    text TEXT NOT NULL,
-    translation TEXT,
-    correction TEXT,           -- JSON correction result (user messages)
-    meta TEXT,                 -- JSON generation details (learner-constrained replies)
-    ts REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS observations (  -- what the learner produced (learner/production.py)
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    message_id INTEGER NOT NULL,
     session_id INTEGER NOT NULL,
-    kind TEXT NOT NULL,        -- word | grammar
-    item TEXT NOT NULL,        -- word id or grammar concept id
-    outcome TEXT NOT NULL,     -- independent | echo | hint | error
-    channel TEXT NOT NULL,     -- text | voice
+    sentence_id INTEGER,
+    item_id TEXT NOT NULL,
+    onset_ms INTEGER,              -- NULL: nothing said within the limit
+    stalled INTEGER,               -- a pause of stall_ms or more inside the answer
+    marked_ok INTEGER NOT NULL,    -- the learner's own mark
+    rating TEXT NOT NULL,          -- again | hard | good
     ts REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS observations_item ON observations(kind, item);
-CREATE TABLE IF NOT EXISTS scenes (      -- validated fluency scenes (fluency/scene.py)
+CREATE TABLE IF NOT EXISTS deliveries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at REAL NOT NULL,
-    title TEXT,
-    setting TEXT,
-    cast_names TEXT,           -- JSON list
-    targets TEXT,              -- JSON list of target item ids
-    lines TEXT NOT NULL        -- JSON [{speaker, japanese, reading, english}]
+    session_id INTEGER NOT NULL,
+    n INTEGER NOT NULL,            -- 1, 2, 3 (a probe: 1)
+    listener TEXT,
+    limit_s REAL,                  -- NULL: no clock (a probe)
+    transcript TEXT,
+    asr_confidence REAL,           -- mean log-probability of the transcript
+    metrics TEXT NOT NULL,         -- JSON from fluency/metrics.py
+    clip_path TEXT,                -- kept for calibration, else NULL (audio deleted)
+    ts REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS generation_log (  -- every generation attempt's outcome (R2)
+CREATE TABLE IF NOT EXISTS feedback (          -- after delivery 1 (Phase 2)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_id INTEGER NOT NULL,
+    targets TEXT NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS calibration (       -- hand-checked clips (Phase 3)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    delivery_id INTEGER NOT NULL,
+    detected TEXT NOT NULL,
+    marked TEXT NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS generation_log (    -- every generation attempt's outcome
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
-    kind TEXT NOT NULL,        -- scene | reply
-    drafts INTEGER NOT NULL,   -- drafts written, all regenerations included
+    kind TEXT NOT NULL,            -- passage | sentences
+    drafts INTEGER NOT NULL,       -- drafts written, all regenerations included
     regenerations INTEGER NOT NULL,
     first_pass INTEGER NOT NULL,   -- 1 if the first draft validated
-    status TEXT NOT NULL,      -- ok | missed_targets | fallback | failed
-    failures TEXT,             -- JSON: the reasons drafts were rejected
-    scene_id INTEGER
-);
-CREATE TABLE IF NOT EXISTS exposure_events (   -- R3: an item appeared in a presented scene
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER NOT NULL,
-    scene_id INTEGER,
-    item_id TEXT NOT NULL,
-    timestamp REAL NOT NULL
-);
-CREATE INDEX IF NOT EXISTS exposure_item ON exposure_events(item_id);
-CREATE TABLE IF NOT EXISTS response_events (   -- R3: a timed response
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER NOT NULL,
-    item_id TEXT,                  -- set only when the response hinges on one item
-    task_type TEXT NOT NULL,       -- warmup_drill | comprehension_q | retell | exchange_turn
-    prompt_end_ts REAL NOT NULL,
-    response_onset_ts REAL NOT NULL,
-    latency_ms INTEGER NOT NULL,
-    correct INTEGER,               -- 1 / 0 / NULL (not judged)
-    playback_rate REAL
-);
-CREATE INDEX IF NOT EXISTS response_item ON response_events(item_id);
-CREATE TABLE IF NOT EXISTS gloss_events (      -- R3: a lookup = a validation bug report, not learning data
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER,
-    scene_id INTEGER,
-    token TEXT NOT NULL,
-    timestamp REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS fluency_attempts (   -- R4: metrics of each spoken attempt
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER NOT NULL,
-    scene_id INTEGER,
-    task_type TEXT NOT NULL,       -- retell | exchange_turn | reading | listening | warmup_drill (what was heard)
-    attempt INTEGER NOT NULL,      -- 1, 2, 3 for the retells of one scene
-    ts REAL NOT NULL,
-    transcript TEXT,
-    metrics TEXT NOT NULL          -- JSON from fluency/metrics.py
-);
-CREATE TABLE IF NOT EXISTS fluency_sessions (   -- R6: a session's plan and state machine
-    session_id INTEGER PRIMARY KEY,
-    plan TEXT NOT NULL,            -- JSON: targets, drills, scene, questions, exchange
-    state TEXT NOT NULL,           -- JSON: fluency/session.py SessionState
-    summary TEXT                   -- JSON, once finished: accuracy, playback rates
-);
-CREATE TABLE IF NOT EXISTS mistakes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    session_id INTEGER,
-    original TEXT,
-    corrected TEXT,
-    explanation TEXT,
-    category TEXT,
-    ts REAL NOT NULL
+    status TEXT NOT NULL,          -- ok | partial | failed
+    failures TEXT                  -- JSON: the reasons drafts were rejected
 );
 """
 
@@ -132,18 +121,33 @@ def _conn():
     return c
 
 
+def _archive_legacy():
+    """A pre-redesign database: keep it as a file, start fresh with its profile."""
+    with _conn() as c:
+        tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "messages" not in tables:
+            return
+        profile = c.execute("SELECT * FROM profile WHERE id=1").fetchone()
+        profile = dict(profile) if profile else None
+    archive = DB_PATH.removesuffix(".db") + f"-archive-{date.today():%Y%m%d}.db"
+    shutil.move(DB_PATH, archive)
+    with _conn() as c:
+        c.executescript(SCHEMA)
+        if profile:
+            c.execute("INSERT INTO profile (id, name, interests, settings) VALUES (1,?,?,?)",
+                      (profile["name"], profile["interests"], profile["settings"]))
+
+
 def init():
+    if os.path.exists(DB_PATH):
+        _archive_legacy()
     with _conn() as c:
         c.executescript(SCHEMA)
         c.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
-        # databases created before the meta column existed
-        # databases created before these columns existed
-        cols = {r["name"] for r in c.execute("PRAGMA table_info(messages)")}
-        if "meta" not in cols:
-            c.execute("ALTER TABLE messages ADD COLUMN meta TEXT")
-        cols = {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
-        if "targets" not in cols:
-            c.execute("ALTER TABLE sessions ADD COLUMN targets TEXT")
+
+
+def _json(v):
+    return json.dumps(v, ensure_ascii=False)
 
 
 # ------------------------------------------------------------------ profile
@@ -182,267 +186,197 @@ def set_settings(patch: dict):
     update_profile({"settings": p["settings"]})
 
 
-# ----------------------------------------------------------------- sessions
+# ------------------------------------------------------------------ speaking cards
 
-def create_session(mode: str, scenario_id: str | None, scenario: dict | None,
-                   targets: list | None = None) -> int:
+def cards() -> dict:
+    """{item_id: {"kind", "card", "due", "reviews"}}."""
     with _conn() as c:
-        cur = c.execute(
-            "INSERT INTO sessions (mode, scenario_id, scenario, started_at, targets) VALUES (?,?,?,?,?)",
-            (mode, scenario_id, json.dumps(scenario) if scenario else None, time.time(),
-             json.dumps(targets, ensure_ascii=False) if targets else None),
-        )
+        return {r["item_id"]: {"kind": r["kind"], "card": json.loads(r["card"]), "due": r["due"],
+                               "reviews": r["reviews"]}
+                for r in c.execute("SELECT * FROM speaking_cards")}
+
+
+def set_card(item_id: str, kind: str, card: dict, due: float):
+    with _conn() as c:
+        c.execute("INSERT INTO speaking_cards (item_id, kind, card, due, reviews) VALUES (?,?,?,?,1)"
+                  " ON CONFLICT(item_id) DO UPDATE SET card=excluded.card, due=excluded.due,"
+                  " reviews=reviews+1", (item_id, kind, _json(card), due))
+
+
+# ------------------------------------------------------------------ content stock
+
+def add_sentences(rows: list):
+    """rows: [{item_id, japanese, reading, english, source}]."""
+    now = time.time()
+    with _conn() as c:
+        c.executemany("INSERT INTO sentences (item_id, japanese, reading, english, source, created_at)"
+                      " VALUES (?,?,?,?,?,?)",
+                      [(r["item_id"], r["japanese"], r.get("reading", ""), r["english"], r["source"], now)
+                       for r in rows])
+
+
+def sentences(item_ids=None) -> list:
+    q, args = "SELECT * FROM sentences", []
+    if item_ids is not None:
+        ids = list(item_ids)
+        q += f" WHERE item_id IN ({','.join('?' * len(ids))})"
+        args = ids
+    with _conn() as c:
+        return [dict(r) for r in c.execute(q + " ORDER BY id", args)]
+
+
+def delete_sentences(ids: list):
+    with _conn() as c:
+        c.executemany("DELETE FROM sentences WHERE id=?", [(i,) for i in ids])
+
+
+def sentence_used(sentence_id: int):
+    with _conn() as c:
+        c.execute("UPDATE sentences SET used_count=used_count+1, last_used=? WHERE id=?",
+                  (time.time(), sentence_id))
+
+
+def add_passage(kind: str, passage: dict) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO passages (kind, title, lines, items, created_at) VALUES (?,?,?,?,?)",
+                        (kind, passage.get("title", ""), _json(passage["lines"]), _json(passage["items"]),
+                         time.time()))
         return cur.lastrowid
 
 
-def recent_practice_scenes(limit: int = 6) -> list:
-    """Title + setting of the latest practice scenes (so new ones can differ)."""
+def _passage(r) -> dict:
+    return {**dict(r), "lines": json.loads(r["lines"]), "items": json.loads(r["items"])}
+
+
+def unused_passages(kind: str = "daily") -> list:
+    """Passages not yet used, oldest first."""
     with _conn() as c:
-        rows = c.execute("SELECT scenario FROM sessions WHERE mode='practice' AND scenario IS NOT NULL "
-                         "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    out = []
-    for (scen,) in rows:
-        s = json.loads(scen)
-        out.append(f"{s.get('title', '')} — {s.get('setting', '')}")
-    return out
+        return [_passage(r) for r in c.execute(
+            "SELECT * FROM passages WHERE kind=? AND used_at IS NULL ORDER BY id", (kind,))]
+
+
+def get_passage(passage_id: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM passages WHERE id=?", (passage_id,)).fetchone()
+    return _passage(r) if r else None
+
+
+def delete_passage(passage_id: int):
+    with _conn() as c:
+        c.execute("DELETE FROM passages WHERE id=?", (passage_id,))
+
+
+def passage_used(passage_id: int):
+    with _conn() as c:
+        c.execute("UPDATE passages SET used_at=? WHERE id=?", (time.time(), passage_id))
+
+
+def recent_passage_titles(limit: int = 12) -> list:
+    with _conn() as c:
+        return [r["title"] for r in c.execute("SELECT title FROM passages ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+# ------------------------------------------------------------------ sessions
+
+def create_session(kind: str, passage_id: int | None, first_limit_s: float | None,
+                   state: dict, plan: dict) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO sessions (kind, passage_id, first_limit_s, started_at, state, plan)"
+                        " VALUES (?,?,?,?,?,?)",
+                        (kind, passage_id, first_limit_s, time.time(), _json(state), _json(plan)))
+        return cur.lastrowid
+
+
+def _session(r) -> dict:
+    d = dict(r)
+    for k in ("state", "plan", "summary"):
+        d[k] = json.loads(d[k]) if d[k] else None
+    return d
 
 
 def get_session(sid: int) -> dict | None:
     with _conn() as c:
         r = c.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
-        if not r:
-            return None
-        d = dict(r)
-        d["scenario"] = json.loads(d["scenario"]) if d["scenario"] else None
-        d["summary"] = json.loads(d["summary"]) if d["summary"] else None
-        d["targets"] = json.loads(d["targets"]) if d.get("targets") else []
-        return d
+    return _session(r) if r else None
 
 
-def end_session(sid: int, summary: dict):
+def update_session(sid: int, state: dict | None = None, plan: dict | None = None,
+                   summary: dict | None = None, ended: bool = False):
+    sets = [(k, _json(v)) for k, v in (("state", state), ("plan", plan), ("summary", summary)) if v is not None]
+    if ended:
+        sets.append(("ended_at", time.time()))
+    if not sets:
+        return
     with _conn() as c:
-        c.execute("UPDATE sessions SET ended_at=?, summary=? WHERE id=?",
-                  (time.time(), json.dumps(summary), sid))
+        c.execute(f"UPDATE sessions SET {', '.join(k + '=?' for k, _ in sets)} WHERE id=?",
+                  [v for _, v in sets] + [sid])
 
 
-def add_message(sid: int, role: str, text: str, translation: str | None = None,
-                meta: dict | None = None) -> int:
+def sessions(kind: str | None = None, limit: int = 50) -> list:
+    """Most recent first."""
+    q, args = "SELECT * FROM sessions", []
+    if kind:
+        q, args = q + " WHERE kind=?", [kind]
     with _conn() as c:
-        cur = c.execute(
-            "INSERT INTO messages (session_id, role, text, translation, meta, ts) VALUES (?,?,?,?,?,?)",
-            (sid, role, text, translation, json.dumps(meta, ensure_ascii=False) if meta else None,
-             time.time()),
-        )
+        return [_session(r) for r in c.execute(q + " ORDER BY id DESC LIMIT ?", args + [limit])]
+
+
+# ------------------------------------------------------------------ practice record
+
+def add_review(session_id: int, sentence_id: int | None, item_id: str, onset_ms: int | None,
+               stalled: bool | None, marked_ok: bool, rating: str) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO warmup_reviews (session_id, sentence_id, item_id, onset_ms, stalled,"
+                        " marked_ok, rating, ts) VALUES (?,?,?,?,?,?,?,?)",
+                        (session_id, sentence_id, item_id, onset_ms, None if stalled is None else int(stalled),
+                         int(marked_ok), rating, time.time()))
         return cur.lastrowid
 
 
-def get_messages(sid: int) -> list:
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT * FROM messages WHERE session_id=? ORDER BY id", (sid,)
-        ).fetchall()
-        out = []
-        for r in rows:
-            d = dict(r)
-            d["correction"] = json.loads(d["correction"]) if d["correction"] else None
-            d["meta"] = json.loads(d["meta"]) if d.get("meta") else None
-            out.append(d)
-        return out
-
-
-def get_message(mid: int) -> dict | None:
-    with _conn() as c:
-        r = c.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone()
-        if not r:
-            return None
-        d = dict(r)
-        d["meta"] = json.loads(d["meta"]) if d.get("meta") else None
-        d["correction"] = json.loads(d["correction"]) if d.get("correction") else None
-        return d
-
-
-def set_message_translation(mid: int, translation: str):
-    with _conn() as c:
-        c.execute("UPDATE messages SET translation=? WHERE id=?", (translation, mid))
-
-
-def set_message_correction(mid: int, correction: dict):
-    with _conn() as c:
-        c.execute("UPDATE messages SET correction=? WHERE id=?",
-                  (json.dumps(correction), mid))
-
-
-# ------------------------------------------------------------- observations
-
-def set_observations(mid: int, sid: int, channel: str, obs: list, ts: float | None = None):
-    """Replace a message's observations (a message is analyzed once, but re-runs stay
-    idempotent). ts: when the learner said it — the practice schedule depends on it."""
-    now = ts or time.time()
-    with _conn() as c:
-        c.execute("DELETE FROM observations WHERE message_id=?", (mid,))
-        c.executemany(
-            "INSERT INTO observations (message_id, session_id, kind, item, outcome, channel, ts) "
-            "VALUES (?,?,?,?,?,?,?)",
-            [(mid, sid, o.kind, o.item, o.outcome, channel, now) for o in obs])
-
-
-def observation_events() -> list:
-    """Every observation as (kind, item, outcome, ts), for practice scheduling."""
-    with _conn() as c:
-        return [tuple(r) for r in c.execute("SELECT kind, item, outcome, ts FROM observations")]
-
-
-def session_observations(sid: int) -> list:
-    with _conn() as c:
-        return [tuple(r) for r in c.execute(
-            "SELECT kind, item, outcome FROM observations WHERE session_id=?", (sid,))]
-
-
-def observation_stats() -> list:
-    """Per item: count per outcome and channel, and last independent use."""
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT kind, item, outcome, channel, COUNT(*) n, MAX(ts) last "
-            "FROM observations GROUP BY kind, item, outcome, channel").fetchall()
-        return [dict(r) for r in rows]
-
-
-# ----------------------------------------------------------------- mistakes
-
-# ------------------------------------------------------------------ scenes (fluency)
-
-def add_scene(scene: dict) -> int:
-    with _conn() as c:
-        cur = c.execute(
-            "INSERT INTO scenes (created_at, title, setting, cast_names, targets, lines) VALUES (?,?,?,?,?,?)",
-            (time.time(), scene.get("title"), scene.get("setting"), json.dumps(scene.get("cast", []), ensure_ascii=False),
-             json.dumps(scene.get("targets", []), ensure_ascii=False), json.dumps(scene["lines"], ensure_ascii=False)))
-        return cur.lastrowid
-
-
-def _scene(r) -> dict:
-    return {"id": r["id"], "title": r["title"], "setting": r["setting"], "cast": json.loads(r["cast_names"] or "[]"),
-            "targets": json.loads(r["targets"] or "[]"), "lines": json.loads(r["lines"])}
-
-
-def get_scene(scene_id: int) -> dict | None:
-    with _conn() as c:
-        r = c.execute("SELECT * FROM scenes WHERE id=?", (scene_id,)).fetchone()
-    return _scene(r) if r else None
-
-
-def cached_scenes(limit: int = 20) -> list:
-    """The most recent validated scenes, newest first: the fallback when generation fails."""
-    with _conn() as c:
-        return [_scene(r) for r in c.execute("SELECT * FROM scenes ORDER BY id DESC LIMIT ?", (limit,))]
-
-
-# ------------------------------------------------------------------ events (fluency, R3)
-
-def add_exposures(events: list):
-    with _conn() as c:
-        c.executemany("INSERT INTO exposure_events (session_id, scene_id, item_id, timestamp) VALUES (?,?,?,?)",
-                      [(e.session_id, e.scene_id, e.item_id, e.timestamp) for e in events])
-
-
-def add_response(e) -> int:
-    with _conn() as c:
-        cur = c.execute(
-            "INSERT INTO response_events (session_id, item_id, task_type, prompt_end_ts, response_onset_ts,"
-            " latency_ms, correct, playback_rate) VALUES (?,?,?,?,?,?,?,?)",
-            (e.session_id, e.item_id, e.task_type, e.prompt_end_ts, e.response_onset_ts, e.latency_ms,
-             None if e.correct is None else int(e.correct), e.playback_rate))
-        return cur.lastrowid
-
-
-def add_gloss(e):
-    with _conn() as c:
-        c.execute("INSERT INTO gloss_events (session_id, scene_id, token, timestamp) VALUES (?,?,?,?)",
-                  (e.session_id, e.scene_id, e.token, e.timestamp))
-
-
-def fluency_events() -> list:
-    """Every exposure and response event, as events.ExposureEvent / ResponseEvent."""
-    from .fluency import events as ev
-    with _conn() as c:
-        exp = [ev.ExposureEvent(r["session_id"], r["scene_id"], r["item_id"], r["timestamp"])
-               for r in c.execute("SELECT * FROM exposure_events")]
-        res = [ev.ResponseEvent(r["session_id"], r["item_id"], r["task_type"], r["prompt_end_ts"],
-                                r["response_onset_ts"], r["latency_ms"],
-                                None if r["correct"] is None else bool(r["correct"]), r["playback_rate"])
-               for r in c.execute("SELECT * FROM response_events")]
-    return exp + res
-
-
-def add_attempt(session_id: int, task_type: str, attempt: int, metrics: dict,
-                scene_id: int | None = None, transcript: str = "") -> int:
-    with _conn() as c:
-        cur = c.execute("INSERT INTO fluency_attempts (session_id, scene_id, task_type, attempt, ts, transcript, metrics)"
-                        " VALUES (?,?,?,?,?,?,?)", (session_id, scene_id, task_type, attempt, time.time(), transcript,
-                                                    json.dumps(metrics, ensure_ascii=False)))
-        return cur.lastrowid
-
-
-def attempts(session_id: int | None = None, task_type: str | None = None) -> list:
-    """Stored attempts with their metrics, oldest first; filtered by session and/or task."""
-    q, args = "SELECT * FROM fluency_attempts WHERE 1=1", []
+def reviews(session_id: int | None = None, limit: int = 500) -> list:
+    q, args = "SELECT * FROM warmup_reviews", []
     if session_id is not None:
-        q, args = q + " AND session_id=?", args + [session_id]
-    if task_type is not None:
-        q, args = q + " AND task_type=?", args + [task_type]
+        q, args = q + " WHERE session_id=?", [session_id]
+    with _conn() as c:
+        return [dict(r) for r in c.execute(q + " ORDER BY id DESC LIMIT ?", args + [limit])]
+
+
+def add_delivery(session_id: int, n: int, listener: str | None, limit_s: float | None, transcript: str,
+                 asr_confidence: float | None, metrics: dict, clip_path: str | None = None) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO deliveries (session_id, n, listener, limit_s, transcript, asr_confidence,"
+                        " metrics, clip_path, ts) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (session_id, n, listener, limit_s, transcript, asr_confidence, _json(metrics),
+                         clip_path, time.time()))
+        return cur.lastrowid
+
+
+def deliveries(session_id: int | None = None) -> list:
+    """Oldest first."""
+    q, args = "SELECT * FROM deliveries", []
+    if session_id is not None:
+        q, args = q + " WHERE session_id=?", [session_id]
     with _conn() as c:
         return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(q + " ORDER BY id", args)]
 
 
-def create_fluency_session(session_id: int, plan: dict, state: dict):
+def kept_clips() -> int:
     with _conn() as c:
-        c.execute("INSERT INTO fluency_sessions (session_id, plan, state) VALUES (?,?,?)",
-                  (session_id, json.dumps(plan, ensure_ascii=False), json.dumps(state, ensure_ascii=False)))
+        return c.execute("SELECT COUNT(*) FROM deliveries WHERE clip_path IS NOT NULL").fetchone()[0]
 
 
-def get_fluency_session(session_id: int) -> dict | None:
-    with _conn() as c:
-        r = c.execute("SELECT * FROM fluency_sessions WHERE session_id=?", (session_id,)).fetchone()
-    if not r:
-        return None
-    return {"session_id": r["session_id"], "plan": json.loads(r["plan"]), "state": json.loads(r["state"]),
-            "summary": json.loads(r["summary"]) if r["summary"] else None}
-
-
-def update_fluency_session(session_id: int, plan: dict | None = None, state: dict | None = None,
-                           summary: dict | None = None):
-    sets = [(k, json.dumps(v, ensure_ascii=False)) for k, v in
-            (("plan", plan), ("state", state), ("summary", summary)) if v is not None]
-    if not sets:
-        return
-    with _conn() as c:
-        c.execute(f"UPDATE fluency_sessions SET {', '.join(k + '=?' for k, _ in sets)} WHERE session_id=?",
-                  [v for _, v in sets] + [session_id])
-
-
-def session_responses(session_id: int, task_type: str | None = None) -> list:
-    q, args = "SELECT * FROM response_events WHERE session_id=?", [session_id]
-    if task_type:
-        q, args = q + " AND task_type=?", args + [task_type]
-    with _conn() as c:
-        return [dict(r) for r in c.execute(q + " ORDER BY id", args)]
-
-
-def gloss_events(limit: int = 100) -> list:
-    with _conn() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM gloss_events ORDER BY id DESC LIMIT ?", (limit,))]
-
+# ------------------------------------------------------------------ generation health
 
 def log_generation(entry: dict):
     with _conn() as c:
-        c.execute("INSERT INTO generation_log (ts, kind, drafts, regenerations, first_pass, status, failures, scene_id)"
-                  " VALUES (?,?,?,?,?,?,?,?)",
+        c.execute("INSERT INTO generation_log (ts, kind, drafts, regenerations, first_pass, status, failures)"
+                  " VALUES (?,?,?,?,?,?,?)",
                   (time.time(), entry["kind"], entry["drafts"], entry["regenerations"], int(entry["first_pass"]),
-                   entry["status"], json.dumps(entry.get("failures", []), ensure_ascii=False), entry.get("scene_id")))
+                   entry["status"], _json(entry.get("failures", []))))
 
 
-def generation_stats(kind: str = "scene") -> dict:
-    """Generation health: first-pass validation rate, mean drafts, how often it fell back or failed."""
+def generation_stats(kind: str) -> dict:
+    """First-pass validation rate, mean drafts, how often it was partial or failed."""
     with _conn() as c:
         rows = c.execute("SELECT drafts, first_pass, status FROM generation_log WHERE kind=?", (kind,)).fetchall()
     n = len(rows)
@@ -450,73 +384,5 @@ def generation_stats(kind: str = "scene") -> dict:
     return {"kind": kind, "generations": n,
             "first_pass_rate": rate(lambda r: r["first_pass"]),
             "mean_drafts": round(sum(r["drafts"] for r in rows) / n, 2) if n else None,
-            "missed_targets_rate": rate(lambda r: r["status"] == "missed_targets"),
-            "fallback_rate": rate(lambda r: r["status"] == "fallback"),
+            "partial_rate": rate(lambda r: r["status"] == "partial"),
             "failure_rate": rate(lambda r: r["status"] == "failed")}
-
-
-def add_mistake(sid: int, err: dict):
-    with _conn() as c:
-        c.execute(
-            "INSERT INTO mistakes (session_id, original, corrected, explanation, category, ts) VALUES (?,?,?,?,?,?)",
-            (sid, err.get("wrong", ""), err.get("right", ""),
-             err.get("explanation", ""), err.get("category", "other"), time.time()),
-        )
-
-
-
-def mistake_stats() -> list:
-    with _conn() as c:
-        rows = c.execute(
-            "SELECT category, COUNT(*) n FROM mistakes GROUP BY category ORDER BY n DESC"
-        ).fetchall()
-        return [dict(r) for r in rows]
-
-
-# ---------------------------------------------------------------- dashboard
-
-def dashboard() -> dict:
-    with _conn() as c:
-        sessions = c.execute(
-            "SELECT id, mode, scenario, started_at, ended_at, summary FROM sessions "
-            "WHERE ended_at IS NOT NULL ORDER BY id DESC"
-        ).fetchall()
-        total_seconds = sum((s["ended_at"] - s["started_at"]) for s in sessions)
-        n_mistakes = c.execute("SELECT COUNT(*) n FROM mistakes").fetchone()["n"]
-        n_msgs = c.execute("SELECT COUNT(*) n FROM messages WHERE role='user'").fetchone()["n"]
-
-        # streak: consecutive days (ending today or yesterday) with a session
-        days = sorted({date.fromtimestamp(s["started_at"]) for s in sessions}, reverse=True)
-        streak = 0
-        if days:
-            cursor = date.today()
-            if days[0] in (cursor, cursor - timedelta(days=1)):
-                cursor = days[0]
-                for d in days:
-                    if d == cursor:
-                        streak += 1
-                        cursor -= timedelta(days=1)
-                    elif d < cursor:
-                        break
-
-        recent = []
-        for s in sessions[:8]:
-            scen = json.loads(s["scenario"]) if s["scenario"] else None
-            summ = json.loads(s["summary"]) if s["summary"] else None
-            recent.append({
-                "id": s["id"], "mode": s["mode"],
-                "title": (scen or {}).get(
-                    "title", "Voice Call" if s["mode"] == "call" else "Free Chat"),  # "call": older sessions
-                "started_at": s["started_at"],
-                "minutes": round((s["ended_at"] - s["started_at"]) / 60, 1),
-                "summary": summ,
-            })
-        return {
-            "streak": streak,
-            "total_minutes": round(total_seconds / 60),
-            "sessions_count": len(sessions),
-            "messages_spoken": n_msgs,
-            "mistakes_logged": n_mistakes,
-            "recent_sessions": recent,
-            "mistake_categories": mistake_stats(),
-        }

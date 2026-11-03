@@ -1,8 +1,9 @@
-"""Dev tools: python -m server.fluency scenes N  (generate N scenes and report),
-python -m server.fluency stats  (generation health from the log)."""
+"""Dev tools for the content stock:
+  python -m server.fluency refill   generate and validate content now, and report
+  python -m server.fluency stock    what's in stock: passages and warm-up sentences
+  python -m server.fluency stats    generation health from the log"""
 import argparse
 import json
-from concurrent.futures import ThreadPoolExecutor
 
 from .. import db, llm
 
@@ -11,29 +12,27 @@ def main():
     llm.load_env()
     ap = argparse.ArgumentParser(prog="python -m server.fluency")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("scenes", help="generate scenes and print them")
-    s.add_argument("n", type=int)
-    s.add_argument("--workers", type=int, default=4)
-    sub.add_parser("stats", help="generation health: first-pass rate, drafts, fallbacks")
+    sub.add_parser("refill", help="top up the stock now (calls Claude)")
+    sub.add_parser("stock", help="list the passages and sentences in stock")
+    sub.add_parser("stats", help="generation health: first-pass rate, drafts, failures")
     args = ap.parse_args()
     db.init()
-    if args.cmd == "scenes":
-        from . import service
+    from . import service
+    if args.cmd == "refill":
         settings = db.get_profile()["settings"]
-        client, model = llm.client(settings), llm.model(settings)
-        with ThreadPoolExecutor(args.workers) as pool:
-            for sc in pool.map(lambda _: service.make_scene(client, model), range(args.n)):
-                if not sc:
-                    print("\n✗ no scene")
-                    continue
-                print(f"\n# {sc.get('title')} [{sc['status']}] — {sc['setting']}; missed: {sc.get('missed')}")
-                for line in sc["lines"]:
-                    print(f"  {line['speaker']}: {line['japanese']}")
-    for kind in ("scene", "tasks", "exchange"):    # scenes, their session tasks, exchange replies (R6)
-        print("\n" + json.dumps(db.generation_stats(kind), indent=1))
-    glosses = db.gloss_events()
-    print(f"gloss lookups during practice (validation bug reports): {len(glosses)}"
-          + "".join(f"\n  「{g['token']}」 session {g['session_id']}" for g in glosses[:10]))
+        print(json.dumps(service.refill(llm.client(settings), llm.model(settings)), ensure_ascii=False, indent=1))
+    if args.cmd in ("refill", "stock"):
+        for p in db.unused_passages("daily"):
+            print(f"\n# {p['title']}  ({', '.join(p['items'])})")
+            for line in p["lines"]:
+                print(f"  {line['japanese']}   {line['english']}")
+        rows = db.sentences()
+        print(f"\n{len(rows)} warm-up sentences for {len({r['item_id'] for r in rows})} items "
+              f"({sum(1 for r in rows if r['source'] == 'deck')} from your deck)")
+        for r in rows[:12]:
+            print(f"  [{r['item_id']}] {r['japanese']}   {r['english']}")
+    for kind in ("passage", "sentences"):
+        print("\n" + json.dumps(db.generation_stats(kind)))
 
 
 if __name__ == "__main__":
