@@ -145,7 +145,9 @@ The **Fluency session** (top of Home) is about 12 minutes of timed work on known
 
 **Furigana** come with every Japanese string (scene, questions, answers, the character's lines), as in the chat; the ふりがな toggle in the header hides them.
 
-**Is it hearing you?** A meter in the header shows the mic level, red while recording. Every recording is checked for length, peak level and seconds of speech (Silero VAD). A recording with no speech says so ("No speech in that recording, peak −52 dB") instead of marking the answer wrong. Each drill answer's transcript and level check are stored (`fluency_attempts`, task `warmup_drill`), so recognition can be checked afterwards. Whisper gets the drill's words as its prompt: single words with no context are its weak spot, and the list steers it toward ~30 words, not toward the one being drilled.
+**Is it hearing you?** A meter in the header shows the mic level, red while recording. Every recording is checked for length, peak level and seconds of speech (Silero VAD). A recording with no speech says so ("No speech in that recording, peak −52 dB") instead of marking the answer wrong. **Drills are judged by sound.** Recognition often gets the syllables right and the spelling wrong (よっか split oddly, エッキー for 駅, ダーメン for ラーメン). An answer is right if it's recognized as the word, or its kana contain one of the word's dictionary readings (金: かね or きん), ignoring ー and っ, or differ by at most `drill_match_max_edits` (1) kana in words of `drill_match_min_kana` (3) or more. Shorter readings must match exactly (みな is a reading of みんな; みなさん still isn't it).
+
+Each drill answer's transcript and level check are stored (`fluency_attempts`, task `warmup_drill`), so recognition can be checked afterwards. Whisper gets the drill's words as its prompt: single words with no context are its weak spot, and the list steers it toward ~30 words, not toward the one being drilled.
 
 **Recognition runs behind the drill.** Whisper takes a second or two, so the next prompt appears as soon as you stop speaking, and the previous item's result follows underneath.
 

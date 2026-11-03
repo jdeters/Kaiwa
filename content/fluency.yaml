@@ -54,6 +54,12 @@ target_pool_factor: 3
 warmup_s: 120                   # the warm-up drill ends at this time, or when its items run out
 warmup_words: 30                # word prompts available (~3–4 s each when answered quickly; grammar targets get one each too)
 drill_response_s: 5             # the longest a drill answer may take (recording stops)
+# A drill answer is judged by sound: its kana against every dictionary reading of
+# the word, ignoring ー and っ (speech recognition stretches and clips vowels).
+# Up to drill_match_max_edits kana may differ in words of drill_match_min_kana or more
+# (ダーメン for ラーメン: Japanese r is often heard as d).
+drill_match_max_edits: 1
+drill_match_min_kana: 3
 scene_text_shown: true          # the scene's text is visible while it plays (a toggle hides it)
 comprehension_questions: 3      # 2–3, each hinging on a target item
 retell_limits_s: [90, 60, 45]   # 4/3/2 retelling: shrinking hard limits; recording stops at each

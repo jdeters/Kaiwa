@@ -18,6 +18,7 @@ last resort (BACKCHANNELS).
 """
 import json
 
+from ..jp import kata_to_hira
 from ..learner import generate, morph, validator
 from ..learner.profile import Profile
 from .scene import _practicable, mentions
@@ -220,9 +221,45 @@ def word_drills(items: list, profile: Profile) -> list:
             for w in items if w in records and records[w].get("meaning")]
 
 
-def drill_correct(drill: dict, transcript: str, profile: Profile) -> bool:
-    """Did the spoken answer use the drilled item?"""
-    return mentions(morph.tokenize(transcript), drill, profile)
+def _sound(kana: str) -> str:
+    """Kana as heard, for comparing: hiragana, without ー and っ (speech
+    recognition stretches and clips them: エッキー for えき) or punctuation."""
+    return "".join(c for c in kata_to_hira(kana) if "ぁ" <= c <= "ゖ" and c != "っ")
+
+
+def _edits(a: str, b: str) -> int:
+    """Levenshtein distance."""
+    row = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, cb in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
+    return row[-1]
+
+
+def drill_correct(drill: dict, transcript: str, profile: Profile, cfg: dict, readings=()) -> bool:
+    """Did the spoken answer say the drilled item? Grammar: the pattern is
+    detected. A word: it's recognized as that word, or it sounds like it: the
+    transcript's kana (its own, and the tokenizer's reading of any kanji)
+    contains one of the word's readings or is within drill_match_max_edits of
+    it; a reading shorter than drill_match_min_kana must match exactly. Recognition often has the right syllables in the wrong spelling
+    (よっか, エッキー, ダーメン); a fluency drill is about saying the word."""
+    toks = morph.tokenize(transcript)
+    if mentions(toks, drill, profile):
+        return True
+    if drill["kind"] != "word":
+        return False
+    heard = {_sound(transcript), _sound("".join(t.kana for t in toks))} - {""}
+    # word length counts every kana (かっぷ is 3), before ー and っ are dropped
+    wanted = {(_sound(r), len(kata_to_hira(r))) for r in [drill.get("reading", ""), *readings] if _sound(r)}
+    for w, length in wanted:
+        for h in heard:
+            if length < cfg["drill_match_min_kana"]:       # short readings: exactly (みな is not みなさん)
+                if w == h:
+                    return True
+            elif w in h or _edits(w, h) <= cfg["drill_match_max_edits"]:
+                return True
+    return False
 
 
 # ------------------------------------------------------------------ exchange replies

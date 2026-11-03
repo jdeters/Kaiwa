@@ -873,11 +873,29 @@ def test_fallback_questions_hinge_on_a_word_the_scene_used():
 
 def test_drill_answers_are_judged_by_the_item_used():
     p = _task_profile()
-    assert TK.drill_correct({"kind": "word", "item": "映画"}, "えいが", p)
-    assert TK.drill_correct({"kind": "word", "item": "映画"}, "映画", p)
-    assert not TK.drill_correct({"kind": "word", "item": "映画"}, "本", p)
-    assert TK.drill_correct({"kind": "grammar", "item": "verb.mashita"}, "読みました", p)
-    assert not TK.drill_correct({"kind": "grammar", "item": "verb.mashita"}, "読みます", p)
+    assert TK.drill_correct({"kind": "word", "item": "映画"}, "えいが", p, CFG)
+    assert TK.drill_correct({"kind": "word", "item": "映画"}, "映画", p, CFG)
+    assert not TK.drill_correct({"kind": "word", "item": "映画"}, "本", p, CFG)
+    assert TK.drill_correct({"kind": "grammar", "item": "verb.mashita"}, "読みました", p, CFG)
+    assert not TK.drill_correct({"kind": "grammar", "item": "verb.mashita"}, "読みます", p, CFG)
+
+
+@pytest.mark.parametrize("answer,reading,heard,readings,ok", [   # from a real session's recognition
+    ("四日", "よっか", "よっか", (), True),            # right kana; the tokenizer split it differently
+    ("駅", "えき", "エッキー", (), True),              # stretched and clipped
+    ("アイス", "あいす", "アイススー", (), True),
+    ("ラーメン", "らーめん", "ダーメン", (), True),     # one kana off (r heard as d)
+    ("カップ", "かっぷ", "カップル", (), True),
+    ("金", "きん", "かね", ("かね", "きん"), True),     # another dictionary reading of the word
+    ("リボン", "りぼん", "てもらおう", (), False),
+    ("ベル", "べる", "バーディー", (), False),
+    ("みんな", "みんな", "みなさん", ("みな", "みんな"), False),   # another word, though みな is a reading
+    ("右", "みぎ", "ミダリー", (), False),
+    ("駅", "えき", "いき", (), False),                 # short words: no edits allowed
+])
+def test_drill_answers_are_judged_by_sound(answer, reading, heard, readings, ok):
+    d = {"kind": "word", "item": f"reading:{reading}", "answer": answer, "reading": reading}
+    assert TK.drill_correct(d, heard, _task_profile(), CFG, readings) is ok
 
 
 def test_exchange_reply_is_validated_and_falls_back_to_a_backchannel():

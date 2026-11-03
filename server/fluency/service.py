@@ -9,7 +9,7 @@ the background build may degrade it while the learner is acting on it.
 import random
 import threading
 
-from .. import db, stt
+from .. import db, dictionary, stt
 from ..learner import morph
 from ..learner import service as learner
 from . import config, events, metrics, scene, scheduler, session, tasks
@@ -266,7 +266,8 @@ def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
         except Exception as e:
             _asr_failed(sid, f"drill recognition failed: {e}")
             return {"asr_failed": True, "answer": d.get("answer"), "label": d.get("label")}
-        correct = bool(transcript) and tasks.drill_correct(d, transcript, learner.eligible())
+        correct = bool(transcript) and tasks.drill_correct(d, transcript, learner.eligible(), cfg,
+                                                           _readings(d.get("answer", "")))
     else:
         correct = self_correct
     onset_heard = onset_s is not None
@@ -283,6 +284,14 @@ def drill(sid: int, index: int, prompt_end: float, audio: bytes | None = None,
             "audio": check,
             "answer": d.get("answer"), "answer_tokens": ruby(d.get("answer", ""), d.get("reading") or None),
             "label": d.get("label"), "cue": d.get("cue")}
+
+
+def _readings(form: str) -> list:
+    """Every dictionary reading of a written form (金: かね and きん)."""
+    try:
+        return [r["reading"] for r in dictionary.search(form) if r["form"] == form] if form else []
+    except Exception:
+        return []
 
 
 def present(sid: int) -> dict:
