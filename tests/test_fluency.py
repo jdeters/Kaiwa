@@ -576,12 +576,12 @@ def test_silence_measures_nothing():
 from server.fluency import session as SS                        # noqa: E402
 
 
-def test_a_daily_session_runs_warmup_plan_and_three_deliveries():
+def test_a_daily_session_runs_warmup_plan_and_three_deliveries_with_feedback_after_the_first():
     s, seen = SS.start(SS.PHASES, 3), []
     while not s.finished:
         seen.append(s.phase)
         s = SS.advance(s, "complete")
-    assert seen == ["warmup", "plan", "deliver", "deliver", "deliver"] and s.phase == "done"
+    assert seen == ["warmup", "plan", "deliver", "feedback", "deliver", "deliver"] and s.phase == "done"
 
 
 def test_a_probe_is_plan_and_one_delivery():
@@ -596,10 +596,29 @@ def test_skip_leaves_the_whole_phase(phase, after):
     s = SS.start(SS.PHASES, 3)
     while s.phase != phase:
         s = SS.advance(s, "complete")
-    if phase == "deliver":
-        s = SS.advance(s, "complete")                            # mid-phase: the rest is skipped too
     s = SS.advance(s, "skip")
     assert s.phase == after and s.skipped == [phase]
+
+
+def test_skipping_feedback_goes_back_to_telling_it():
+    s = SS.start(SS.PHASES, 3)
+    while s.phase != "feedback":
+        s = SS.advance(s, "complete")
+    s = SS.advance(s, "skip")
+    assert s.phase == "deliver" and s.delivered == 1 and s.skipped == ["feedback"]
+    s = SS.advance(SS.advance(s, "complete"), "complete")
+    assert s.phase == "done"                                      # feedback comes only once
+
+
+def test_a_probe_has_no_feedback():
+    assert "feedback" not in SS.start(("plan", "deliver", "feedback"), 1).available
+
+
+def test_without_feedback_the_deliveries_run_straight_through():
+    s = SS.start(("warmup", "plan", "deliver"), 3)
+    while s.phase != "deliver":
+        s = SS.advance(s, "complete")
+    assert SS.advance(s, "complete").phase == "deliver"
 
 
 @pytest.mark.parametrize("phase", SS.PHASES)
@@ -618,7 +637,7 @@ def test_finished_sessions_and_unknown_actions_are_refused():
 
 
 def test_no_stock_leaves_the_warmup_only():
-    s = SS.degrade(SS.start(SS.PHASES, 3), "content", "no message", drop=("plan", "deliver"))
+    s = SS.degrade(SS.start(SS.PHASES, 3), "content", "no message", drop=("plan", "deliver", "feedback"))
     assert s.phase == "warmup" and s.available == ["warmup"]
     assert SS.advance(s, "complete").phase == "done"
     assert s.degraded == [{"subsystem": "content", "phase": "warmup", "detail": "no message"}]
@@ -627,8 +646,9 @@ def test_no_stock_leaves_the_warmup_only():
 def test_each_delivery_gets_less_time():
     s = SS.advance(SS.advance(SS.start(SS.PHASES, 3), "complete"), "complete")
     limits = []
-    while s.phase == "deliver":
-        limits.append(SS.delivery_limit(s, 80, CFG))
+    while s.phase in ("deliver", "feedback"):
+        if s.phase == "deliver":
+            limits.append(SS.delivery_limit(s, 80, CFG))
         s = SS.advance(s, "complete")
     assert limits == [80, 60, 40]                                # 100%, 75%, 50%
     assert SS.delivery_limit(s, None, CFG) is None               # a probe: no clock
@@ -677,6 +697,7 @@ def test_an_old_database_is_archived_and_the_profile_carried_over(tmp_path, monk
 
 # ---------------------------------------------------------------- sessions end to end (mocked LLM, ASR)
 
+from server.fluency import feedback as FB                       # noqa: E402
 from server.fluency import service as SV                        # noqa: E402
 
 SENTENCES = {"sentences": [
@@ -688,16 +709,17 @@ SENTENCES = {"sentences": [
 
 
 @pytest.fixture
-def env(temp_db, monkeypatch):
-    """The test profile, a fake LLM (stock), fake recognition (timing), no Anki."""
+def env(temp_db, tmp_path, monkeypatch):
+    """The test profile, a fake LLM (stock, feedback), fake recognition (timing), no Anki."""
     p = _profile()
+    monkeypatch.setattr(SV, "TMP", str(tmp_path / "tmp"))
     monkeypatch.setattr(SV.learner, "eligible", lambda: p)
     monkeypatch.setattr(SV.learner, "prepare_session", lambda: {"warning": None})
     monkeypatch.setitem(SV.learner._cache, "concepts", CONCEPTS)
     monkeypatch.setattr(SV, "_deck_sentences", lambda profile, concepts: [])
     monkeypatch.setattr(SV.tts, "voicevox_up", lambda: False)
     monkeypatch.setattr(SV.tts, "engine_up", lambda prefix: False)
-    llm = {"down": False}
+    llm = {"down": False, "feedback": {"targets": []}, "feedback_calls": 0}
 
     def fake_json(client, model, system, schema):
         def draft(messages):
@@ -705,6 +727,9 @@ def env(temp_db, monkeypatch):
                 raise ConnectionError("credit balance is too low")
             if schema is C.JUDGE_SCHEMA:
                 return {"bad": []}
+            if schema is FB.SCHEMA:
+                llm["feedback_calls"] += 1
+                return llm["feedback"]
             return SENTENCES if schema is C.SENTENCES_SCHEMA else GOOD_P
         return draft
     monkeypatch.setattr(SV.content, "claude_json", fake_json)
@@ -757,7 +782,12 @@ def test_a_whole_session_from_stock(env):
         assert r["n"] == n and r["limit_s"] == limit and r["metrics"]["pause_count"] == 1
         assert (r["previous"] is None) == (n == 1)
         v = SV.act(sid, "complete")
+        if n == 1:
+            assert v["state"]["phase"] == "feedback"
+            assert SV.feedback_view(sid, None, "m")["status"] == "none"
+            v = SV.act(sid, "complete")
     assert v["state"]["phase"] == "done"
+    assert not os.path.exists(SV._tmp_audio(sid))                              # the session's audio is gone
     s = v["summary"]
     assert [d["n"] for d in s["deliveries"]] == [1, 2, 3] and s["warmup"] == {"answers": 2, "got": 1,
                                                                              "median_onset_ms": 600}
@@ -773,7 +803,7 @@ def test_audio_is_kept_only_for_calibration_when_asked(env, tmp_path, monkeypatc
     SV.delivery(sid, _wav(5))
     assert db.kept_clips() == 0 and not (tmp_path / "clips").exists()
     db.set_settings({"keep_calibration_clips": True})
-    SV.act(sid, "complete")
+    SV.act(sid, "complete"), SV.act(sid, "complete")              # past the feedback
     SV.delivery(sid, _wav(5))
     assert db.kept_clips() == 1 and len(list((tmp_path / "clips").iterdir())) == 1
 
@@ -797,11 +827,15 @@ def test_recognition_failure_keeps_the_timing(env):
     assert SV.view(sid)["state"]["degraded"][-1]["subsystem"] == "asr"
 
 
-def test_sessions_never_call_the_llm(env):
+def test_sessions_finish_without_the_llm(env):
     SV.refill(None, "m")
     env["llm"]["down"] = True
     sid = SV.new_session()["session_id"]
-    for _ in range(5):
+    SV.act(sid, "complete"), SV.act(sid, "complete")                  # warm-up, plan
+    SV.delivery(sid, _wav(5))
+    SV.act(sid, "complete")
+    assert SV.feedback_view(sid, None, "m")["status"] == "llm_down"      # timing only, no corrections
+    for _ in range(3):
         v = SV.act(sid, "complete")
     assert v["state"]["phase"] == "done"
 
@@ -817,3 +851,104 @@ def test_the_first_delivery_length_adapts_across_sessions(env, monkeypatch):
         SV.delivery(sid, _wav(100))
         SV.act(sid, "abort")
     assert SV.first_limit(CFG) == 75
+
+
+# ---------------------------------------------------------------- feedback between deliveries
+
+STORY = [LINE("昨日、友達と映画を見ました。", "Yesterday I saw a film with a friend."),
+         LINE("本も読みました。", "I read a book too.")]
+FCFG = {**CFG, "feedback_targets": 2, "feedback_min_confidence": -0.7}
+
+
+def _fb(*targets):
+    return lambda messages: {"targets": list(targets)}
+
+
+def T(line, said, category, cue="Which word?"):
+    return {"line": line, "said": said, "category": category, "cue": cue, "why": "because"}
+
+
+def test_feedback_is_silent_when_recognition_is_unsure():
+    draft = _fb(T(0, "友達で", "grammar"))
+    assert FB.choose(draft, STORY, "昨日、友達で映画を見ました。", -1.2, FCFG) == {"status": "unsure", "targets": []}
+    assert FB.choose(draft, STORY, "", -0.1, FCFG)["status"] == "unsure"
+    assert FB.choose(draft, STORY, "昨日", None, FCFG)["status"] == "unsure"
+
+
+def test_feedback_keeps_at_most_two_targets_ranked_by_what_matters():
+    draft = _fb(T(1, "本も", "grammar"), T(0, "友達で", "grammar"), T(0, "映画", "word"),
+                T(1, "読みました", "meaning"))
+    out = FB.choose(draft, STORY, "昨日、友達で映画を見ました。本も読みました。", -0.3, FCFG)
+    assert out["status"] == "ok"
+    assert [(t["line"], t["category"]) for t in out["targets"]] == [(1, "grammar"), (0, "grammar")]  # one per line
+
+
+def test_feedback_drops_targets_that_arent_in_the_transcript():
+    draft = _fb(T(0, "雑誌", "word"), T(5, "本も", "word"), {"line": 1, "said": "本も", "category": "style",
+                                                            "cue": "?", "why": ""})
+    out = FB.choose(draft, STORY, "昨日、友達で映画を見ました。本も読みました。", -0.3, FCFG)
+    assert out == {"status": "none", "targets": []}
+
+
+def test_meaning_comes_before_word_comes_before_grammar():
+    draft = _fb(T(0, "友達で", "grammar"), T(1, "本も読み", "meaning"))
+    out = FB.choose(draft, STORY, "昨日、友達で映画を見ました。本も読みました。", -0.3, {**FCFG, "feedback_targets": 1})
+    assert [t["category"] for t in out["targets"]] == ["meaning"]
+
+
+def test_a_target_is_found_in_the_recording_by_its_words():
+    words = [{"word": "昨日、", "start": 0.5, "end": 1.0}, {"word": "友達で", "start": 1.2, "end": 1.9},
+             {"word": "映画を", "start": 2.4, "end": 3.0}, {"word": "見ました。", "start": 3.0, "end": 3.6}]
+    assert FB.locate("友達で映画", words) == (1.2, 3.0)
+    assert FB.locate("友達で、", words) == (1.2, 1.9)          # punctuation doesn't matter
+    assert FB.locate("雑誌", words) is None
+
+
+def test_pauses_carry_their_place_in_the_transcript():
+    vad = [(0.0, 1.0), (1.5, 3.0)]
+    words = [{"word": "友達と", "start": 0.0, "end": 1.0}, {"word": "映画を見ました。", "start": 1.5, "end": 3.0}]
+    m = M.delivery_metrics(vad, words, 60, CFG["pause_min_ms"])
+    assert m["pauses"] == [{"start": 1.0, "end": 1.5, "ms": 500, "after": 0, "location": "mid"}]
+
+
+def test_a_clip_is_cut_from_the_recording():
+    assert _duration(stt.cut(_wav(10), 2.0, 3.5)) == 1.5
+    assert _duration(stt.cut(_wav(2), 1.5, 5.0)) == 0.5          # past the end: what there is
+
+
+def _to_feedback(sid):
+    SV.act(sid, "complete"), SV.act(sid, "complete")
+    SV.delivery(sid, _wav(6))
+    return SV.act(sid, "complete")
+
+
+def test_feedback_after_the_first_telling_end_to_end(env):
+    SV.refill(None, "m")
+    sid = SV.new_session()["session_id"]
+    env["llm"]["feedback"] = {"targets": [T(0, "友達と", "grammar", "Particle?")]}
+    assert _to_feedback(sid)["state"]["phase"] == "feedback"
+    f = SV.feedback_view(sid, None, "m")
+    assert f["status"] == "ok" and f["words"] == ["昨日、友達と", "映画を見ました。"]
+    assert f["pauses"] == [{"after": 0, "ms": 600, "location": "mid"}]
+    t = f["targets"][0]
+    assert t["cue"] == "Particle?" and t["model"] == "昨日、友達と映画を見ました。" and t["model_tokens"]
+    assert t["clip"] == {"start": 0.6, "end": 2.0}
+    assert _duration(SV.feedback_clip(sid, 0.6, 2.0)) == pytest.approx(1.4, abs=0.01)
+    SV.feedback_view(sid, None, "m")
+    assert env["llm"]["feedback_calls"] == 1                          # asked once, then stored
+    SV.feedback_verdict(sid, 0, True)
+    assert SV.feedback_stats() == {"feedback_steps": 1, "targets": 1, "judged": 1, "right": 1, "unsure": 0,
+                                   "llm_down": 0}
+    with pytest.raises(ValueError):
+        SV.feedback_verdict(sid, 3, True)
+
+
+def test_unsure_feedback_shows_timing_but_no_words(env, monkeypatch):
+    SV.refill(None, "m")
+    sid = SV.new_session()["session_id"]
+    orig = SV.stt.transcribe_delivery
+    monkeypatch.setattr(SV.stt, "transcribe_delivery", lambda a, ms: {**orig(a, ms), "confidence": -1.5})
+    _to_feedback(sid)
+    f = SV.feedback_view(sid, None, "m")
+    assert f["status"] == "unsure" and f["words"] == [] and f["targets"] == [] and f["pause_count"] == 1
+    assert env["llm"]["feedback_calls"] == 0                          # not even asked

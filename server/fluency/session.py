@@ -1,8 +1,9 @@
 """The session as a state machine, and how long each delivery may run.
 
 A daily session: warm-up (cued sentences, self-checked) → plan (read and hear
-today's message, once) → three deliveries of that message, each with less
-time (delivery_ratios × the first delivery's limit) → done. A probe: plan →
+today's message, once) → delivery 1 → feedback (between deliveries, only after
+the first) → deliveries 2 and 3, each with less time (delivery_ratios × the
+first delivery's limit) → done. A probe: plan →
 one delivery with no clock. Any phase can be completed or skipped, the session
 aborted at any point.
 
@@ -15,7 +16,7 @@ Pure: state in, state out. The server persists it as JSON.
 """
 from dataclasses import asdict, dataclass, field
 
-PHASES = ("warmup", "plan", "deliver")
+PHASES = ("warmup", "plan", "deliver", "feedback")
 FINAL = ("done", "aborted")
 ACTIONS = ("complete", "skip", "abort")
 SUBSYSTEMS = ("anki", "asr", "tts", "llm", "content")
@@ -42,22 +43,28 @@ class SessionState:
         return cls(**d)
 
 
+_ORDER = ("warmup", "plan", "deliver")    # feedback sits inside deliver, after the first
+
+
 def _next(s: SessionState, after: str) -> str:
-    rest = PHASES[PHASES.index(after) + 1:] if after in PHASES else PHASES
+    rest = _ORDER[_ORDER.index(after) + 1:] if after in _ORDER else _ORDER
     return next((p for p in rest if p in s.available), "done")
 
 
 def start(available, deliveries: int) -> SessionState:
     """A new session over the phases it can run, at the first of them."""
     s = SessionState(phase="warmup", available=[p for p in PHASES if p in available], deliveries=deliveries)
+    if deliveries < 2 and "feedback" in s.available:      # feedback is between deliveries
+        s.available.remove("feedback")
     if "warmup" not in s.available:
         s.phase = _next(s, "warmup")
     return s
 
 
 def advance(s: SessionState, action: str) -> SessionState:
-    """complete: the current step is over (the next delivery, or the next
-    phase). skip: leave the whole phase. abort: stop."""
+    """complete: the current step is over (the next delivery, the feedback
+    after the first, or the next phase). skip: leave the whole phase (skipping
+    feedback returns to the deliveries). abort: stop."""
     if action not in ACTIONS:
         raise ValueError(f"unknown action {action!r}")
     if s.finished:
@@ -65,12 +72,19 @@ def advance(s: SessionState, action: str) -> SessionState:
     s = SessionState.from_dict(s.to_dict())
     if action == "abort":
         s.phase = "aborted"
+    elif s.phase == "feedback":                  # done or skipped: back to telling it
+        if action == "skip":
+            s.skipped.append("feedback")
+        s.phase = "deliver"
     elif action == "skip":
         s.skipped.append(s.phase)
         s.phase = _next(s, s.phase)
     else:
         if s.phase == "deliver":
             s.delivered += 1
+            if s.delivered == 1 and s.deliveries > 1 and "feedback" in s.available:
+                s.phase = "feedback"
+                return s
             if s.delivered < s.deliveries:
                 return s
         s.phase = _next(s, s.phase)
@@ -86,7 +100,7 @@ def degrade(s: SessionState, subsystem: str, detail: str = "", drop=()) -> Sessi
     s.degraded.append({"subsystem": subsystem, "phase": s.phase, "detail": detail})
     s.available = [p for p in s.available if p not in drop]
     if not s.finished and s.phase not in s.available:
-        s.phase = _next(s, s.phase)
+        s.phase = "deliver" if s.phase == "feedback" and "deliver" in s.available else _next(s, s.phase)
     return s
 
 

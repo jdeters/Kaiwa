@@ -360,6 +360,30 @@ def deliveries(session_id: int | None = None) -> list:
         return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(q + " ORDER BY id", args)]
 
 
+def add_feedback(delivery_id: int, result: dict) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO feedback (delivery_id, targets, ts) VALUES (?,?,?)",
+                        (delivery_id, _json(result), time.time()))
+        return cur.lastrowid
+
+
+def get_feedback(delivery_id: int) -> dict | None:
+    """{id, result} of a delivery's feedback, or None."""
+    with _conn() as c:
+        r = c.execute("SELECT * FROM feedback WHERE delivery_id=? ORDER BY id DESC", (delivery_id,)).fetchone()
+    return {"id": r["id"], "result": json.loads(r["targets"])} if r else None
+
+
+def update_feedback(feedback_id: int, result: dict):
+    with _conn() as c:
+        c.execute("UPDATE feedback SET targets=? WHERE id=?", (_json(result), feedback_id))
+
+
+def feedback_rows() -> list:
+    with _conn() as c:
+        return [{**dict(r), "targets": json.loads(r["targets"])} for r in c.execute("SELECT * FROM feedback ORDER BY id")]
+
+
 def kept_clips() -> int:
     with _conn() as c:
         return c.execute("SELECT COUNT(*) FROM deliveries WHERE clip_path IS NOT NULL").fetchone()[0]

@@ -10,8 +10,10 @@ Every threshold and constant lives in [content/fluency.yaml](content/fluency.yam
 
 1. **Warm-up, 2 min** (`warmup_s`). An English cue; you say the Japanese sentence aloud and press →. The model appears with furigana and is spoken; you mark *got it* (1) or *missed* (2). Recording runs from the cue to your keypress, up to `warmup_response_s`.
 2. **Plan, 1 min** (`plan_s`). Today's story, 4 to 6 sentences, shown with furigana and played once. This is the only planning time.
-3. **Tell it three times**, to three listeners (`listeners`), in your own words, without the text. The first telling has a time limit; the second and third get 75% and 50% of it (`delivery_ratios`, 4/3/2-style). Recording stops at the limit, in the browser and again on the server.
-4. **Summary.** Telling 1 against 3: mid-clause pauses per minute, articulation rate, time used. These are labelled as practice gains: progress is judged on unseen stories (coming: probes).
+3. **Tell it**, to the first listener (`listeners`), in your own words, without the text, within the time limit. Recording stops at the limit, in the browser and again on the server.
+4. **Feedback, once** (below): your first telling with its pauses marked, and at most two things to fix.
+5. **Tell it again, twice**, to new listeners, with 75% and then 50% of the first time (`delivery_ratios`, 4/3/2-style).
+6. **Summary.** Telling 1 against 3: mid-clause pauses per minute, articulation rate, time used. These are labelled as practice gains: progress is judged on unseen stories (coming: probes).
 
 **The first telling's length follows what you can fill** (an extrapolation of the research, not a finding). It starts at 60 s. It grows 15 s once you've used at least 90% of it in three of the last five sessions at that length, and shrinks 15 s when the latest used under 60%, within 45 to 180 s.
 
@@ -77,6 +79,23 @@ The warm-up serves due items first, then items never spoken, then those due soon
 
 Code: [server/fluency/speaking.py](server/fluency/speaking.py).
 
+## Feedback between tellings
+
+After the first telling only: feedback between deliveries is the best-supported slot (Tran & Saito 2021; Li, Ou & Lee 2025), and after the third there's nothing left to use it on.
+
+1. **Your first telling**, transcribed, with every pause marked by its length. Pauses inside a clause (where a word or the next piece didn't come) are highlighted; pauses between sentences are normal planning.
+2. **At most `feedback_targets` (2) targets**, chosen by Claude against the story, ranked: the meaning changed, then a wrong word, then grammar. Retelling in your own words, leaving things out, and minor inflection slips are left alone.
+3. **For each, a prompt before the answer** (Lyster & Saito 2010: prompts did better than recasts): a cue like "Which day?" and what you said; your own clip plays on request; you say it again and press →; only then does the model appear. The model is always the story's own line, already validated, never newly generated Japanese.
+4. **Was it a real mistake?** You mark each target yes or no ("misheard or fine"). That's the plan's gate for this phase, targets right more often than not: `GET /api/fluency/feedback/stats`.
+
+**It stays silent when it can't be sure.** Speech recognition isn't a faithful record of what you said. Below a Whisper confidence of `feedback_min_confidence` (mean log-probability −0.7), no targets are chosen and only your timing is shown. Above it, Claude is told to pass over anything that could be a mishearing (キス焼き for すき焼き). A false correction is worse than a missed one. On your first real tellings it caught 子供のうちで for 子供と家で and 日曜日 for 土曜日, and passed over 素焼き and サーカー.
+
+**Without Claude** (no network, no credits), you get the transcript and timing, with no targets. The session goes on either way.
+
+**Your recording of telling 1** is kept only while the session lasts, for replaying clips (`data/tmp/`), then deleted.
+
+Code: [server/fluency/feedback.py](server/fluency/feedback.py).
+
 ## Measurement
 
 Scores come from **audio timing**, never the transcript. Silero VAD splits each telling into speech stretches at every silence of at least `pause_min_ms` (250 ms, the common threshold); every gap between stretches is a silent pause.
@@ -105,7 +124,7 @@ A session always finishes. Each failure is noted in the session record and shown
 
 | Down | What still works | What you lose |
 |---|---|---|
-| Claude | The whole session, from stock | Stock stops refilling (warning below 3 stories) |
+| Claude | The whole session, from stock | Feedback targets (the transcript and timing still show); stock stops refilling (warning below 3 stories) |
 | Anki | The last saved snapshot of what you know | New cards becoming eligible |
 | Whisper | Warm-up, all three tellings, pause and time measures | Transcripts, pause locations, articulation rate |
 | VOICEVOX | Warm-up and plan as text | Model audio |
@@ -117,4 +136,4 @@ SQLite (`data/kaiwa.db`): speaking cards, sentences, passages, sessions, warm-up
 
 ## Coming next
 
-From the plan: **feedback between tellings** (after telling 1: your transcript with pauses marked, at most two targets, try again, then the model; silent when recognition is unsure), then **trust and progress** (calibration page, English baseline, a probe on an unseen story every 14 days and a progress chart built only from probes), then **guided role-play**, then optional **shadowing and pitch-accent** drills.
+From the plan: **trust and progress** (calibration page, English baseline, a probe on an unseen story every 14 days and a progress chart built only from probes), then **guided role-play**, then optional **shadowing and pitch-accent** drills.

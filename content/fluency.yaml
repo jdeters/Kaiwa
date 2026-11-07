@@ -59,6 +59,17 @@ adapt_window: 5
 adapt_needed: 3
 listeners: ["Aoi", "Kenta", "Yuki"]   # a new listener for each delivery
 
+# --- Feedback, between deliveries (after the first only) -----------------------
+# At most this many targets, ranked: meaning changed, wrong word, grammar; minor
+# inflection slips are left alone (Lyster & Saito 2010: prompts before models;
+# Tran & Saito 2021: feedback between deliveries). Fewer may compete less with
+# pause reduction.
+feedback_targets: 2
+# Whisper's mean log-probability below which the transcript isn't trusted
+# enough to correct anything: then only the timing is shown. A false
+# correction is worse than a missed one.
+feedback_min_confidence: -0.7
+
 # --- Measurement --------------------------------------------------------------
 pause_min_ms: 250               # the common silent-pause threshold in the fluency literature
 

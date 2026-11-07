@@ -12,10 +12,11 @@ from datetime import datetime, timezone
 from .. import db, stt, tts
 from ..learner import anki, profile as learner_profile
 from ..learner import service as learner
-from . import config, content, metrics, session, speaking
+from . import config, content, feedback, metrics, session, speaking
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLIPS = os.path.join(ROOT, "data", "clips")
+TMP = os.path.join(ROOT, "data", "tmp")       # a session's first telling, for replaying clips; deleted at its end
 
 _lock = threading.Lock()          # one read-modify-write of a session at a time
 _refilling = threading.Lock()     # one refill at a time
@@ -169,7 +170,8 @@ def new_session(kind: str = "daily") -> dict:
     if not queue and "warmup" in st.available:
         st = session.degrade(st, "content", "no warm-up sentences in stock yet", drop=("warmup",))
     if passage is None:
-        st = session.degrade(st, "content", "no message in stock: warm-up only today", drop=("plan", "deliver"))
+        st = session.degrade(st, "content", "no message in stock: warm-up only today",
+                             drop=("plan", "deliver", "feedback"))
     if not stt.available():
         st = session.degrade(st, "asr", "speech recognition unavailable: timing only, no transcripts")
     limit = first_limit(cfg) if kind == "daily" else None
@@ -239,6 +241,8 @@ def _finalize(sid: int):
         db.set_settings({"first_delivery_s": after})
         summary["first_delivery_s"] = {"before": before, "after": after}
     db.update_session(sid, summary=summary, ended=True)
+    if os.path.exists(_tmp_audio(sid)):        # the session's audio goes with it
+        os.remove(_tmp_audio(sid))
 
 
 # ------------------------------------------------------------------ responses
@@ -298,9 +302,89 @@ def delivery(sid: int, audio: bytes) -> dict:
         heard = {"segments": stt.speech_segments(audio, cfg["pause_min_ms"]), "words": [], "text": "",
                  "confidence": None}
     m = metrics.delivery_metrics(heard["segments"], heard["words"], limit, cfg["pause_min_ms"])
+    m["words"] = heard["words"]                  # for the feedback transcript and clips
+    if n == 1:
+        os.makedirs(TMP, exist_ok=True)
+        with open(_tmp_audio(sid), "wb") as f:
+            f.write(audio)
     listeners = row["plan"]["listeners"]
     db.add_delivery(sid, n, listeners[(n - 1) % len(listeners)] if listeners else None, limit, heard["text"],
                     heard["confidence"], m, _keep_clip(sid, n, audio, cfg))
     previous = [d for d in db.deliveries(sid) if d["n"] < n]
     return {"n": n, "limit_s": limit, "transcript": heard["text"], "metrics": m,
             "previous": previous[-1]["metrics"] if previous else None}
+
+
+# ------------------------------------------------------------------ feedback
+
+def _tmp_audio(sid: int) -> str:
+    return os.path.join(TMP, f"{sid}-1.wav")
+
+
+def _first_delivery(sid: int) -> dict | None:
+    return next((d for d in db.deliveries(sid) if d["n"] == 1), None)
+
+
+def feedback_view(sid: int, client, model: str) -> dict:
+    """Feedback on telling 1: its transcript with the pauses marked, and at most
+    feedback_targets targets with their model lines and clip spans. Computed
+    once per session (one Claude call), then stored."""
+    cfg = config.load()
+    row, d = db.get_session(sid), _first_delivery(sid)
+    if d is None:
+        raise ValueError("no first telling yet")
+    lines = row["plan"]["passage"]["lines"]
+    saved = db.get_feedback(d["id"])
+    if saved is None:
+        try:
+            draft = content.claude_json(client, model, feedback.SYSTEM, feedback.SCHEMA)
+            result = feedback.choose(draft, lines, d["transcript"], d["asr_confidence"], cfg)
+        except Exception as e:                   # no network, no credits: timing only
+            result = {"status": "llm_down", "targets": [], "error": str(e)[:200]}
+        db.add_feedback(d["id"], result)
+        saved = db.get_feedback(d["id"])
+    result, words = saved["result"], d["metrics"].get("words") or []
+    targets = []
+    for t in result["targets"]:
+        line = lines[t["line"]]
+        span = feedback.locate(t["said"], words)
+        targets.append({**t, "model": line["japanese"], "model_tokens": ruby(line["japanese"], line.get("reading")),
+                        "english": line.get("english", ""),
+                        "clip": {"start": span[0], "end": span[1]} if span else None})
+    m = d["metrics"]
+    trusted = result["status"] != "unsure"
+    return {"status": result["status"], "targets": targets,
+            "words": [w["word"] for w in words] if trusted else [],
+            "pauses": [{"after": p["after"], "ms": p["ms"], "location": p["location"]} for p in m.get("pauses", [])],
+            "mid_clause_pauses_per_min": m.get("mid_clause_pauses_per_min"), "pause_count": m.get("pause_count"),
+            "speaking_time_s": m.get("speaking_time_s")}
+
+
+def feedback_clip(sid: int, start: float, end: float) -> bytes | None:
+    """The learner's own words from telling 1, while the session lasts."""
+    if not os.path.exists(_tmp_audio(sid)):
+        return None
+    with open(_tmp_audio(sid), "rb") as f:
+        return stt.cut(f.read(), start, end)
+
+
+def feedback_verdict(sid: int, index: int, right: bool) -> dict:
+    """The learner's judgment of one target: was it a real mistake? (The plan's
+    gate for this phase: targets right more often than not.)"""
+    d = _first_delivery(sid)
+    saved = d and db.get_feedback(d["id"])
+    if not saved or not 0 <= index < len(saved["result"]["targets"]):
+        raise ValueError("no such feedback target")
+    saved["result"]["targets"][index]["verdict"] = bool(right)
+    db.update_feedback(saved["id"], saved["result"])
+    return {"ok": True}
+
+
+def feedback_stats() -> dict:
+    """How often the learner judged targets right, and how often feedback was silent."""
+    rows = [r["targets"] for r in db.feedback_rows()]
+    judged = [t["verdict"] for r in rows for t in r["targets"] if "verdict" in t]
+    return {"feedback_steps": len(rows), "targets": sum(len(r["targets"]) for r in rows),
+            "judged": len(judged), "right": sum(judged),
+            "unsure": sum(1 for r in rows if r["status"] == "unsure"),
+            "llm_down": sum(1 for r in rows if r["status"] == "llm_down")}

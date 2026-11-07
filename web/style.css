@@ -545,3 +545,8 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .flu-listener.l1 { background: var(--green); }
 .flu-listener.l2 { background: var(--amber); }
 .flu-answer { margin-top: 10px; }
+.flu-transcript { font-size: 1.15rem; line-height: 2; }
+.flu-pause { display: inline-block; font-size: .7rem; padding: 0 5px; margin: 0 3px; border-radius: 999px;
+  background: var(--border); color: var(--sub); vertical-align: middle; line-height: 1.6; }
+.flu-pause.mid { background: var(--amber-soft); color: var(--amber); font-weight: 700; }
+.flu-target { border-top: 1px solid var(--border); padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }

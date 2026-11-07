@@ -130,14 +130,18 @@ def delivery_metrics(segments: list, words: list, limit_s: float | None, pause_m
       articulation_rate       morae ÷ phonation time (primary)
       speech_rate             morae ÷ span
       mean_length_of_run      morae per run between pauses
+      pauses                  each pause: {start, end, ms, after (index of the
+                              word before it), location: mid | boundary | None}
     """
     out = {"speaking_time_s": 0.0, "span_s": 0.0, "filled": 0.0, "pause_count": 0, "pauses_per_min": None,
            "mean_pause_ms": None, "mid_clause_pauses_per_min": None, "boundary_pauses_per_min": None,
            "morae": None, "articulation_rate": None, "speech_rate": None, "mean_length_of_run": None,
-           "filled_pause_count": None}
+           "filled_pause_count": None, "pauses": []}
     if not segments:
         return out
     gaps = [(a[1], b[0]) for a, b in zip(segments, segments[1:])]
+    out["pauses"] = [{"start": round(a, 3), "end": round(b, 3), "ms": round((b - a) * 1000), "after": None,
+                      "location": None} for a, b in gaps]
     phon = sum(e - s for s, e in segments)
     span = segments[-1][1] - segments[0][0]
     minutes = span / 60 if span > 0 else None
@@ -160,11 +164,12 @@ def delivery_metrics(segments: list, words: list, limit_s: float | None, pause_m
                 t.surface in _FILLERS_UNLESS_NOUN and not (nxt and nxt.pos1 in ("名詞", "代名詞"))):
             fillers += 1
     boundary = 0
-    for start, _ in gaps:
+    for pause in out["pauses"]:
         # the word that ends where this pause starts (words are snapped to the stretches)
-        i = max((j for j, w in enumerate(words) if w["end"] <= start + 0.05), default=None)
-        if i is not None and last_tok[i] is not None and is_clause_boundary(toks, last_tok[i]):
-            boundary += 1
+        i = max((j for j, w in enumerate(words) if w["end"] <= pause["start"] + 0.05), default=None)
+        at_boundary = i is not None and last_tok[i] is not None and is_clause_boundary(toks, last_tok[i])
+        pause.update(after=i, location="boundary" if at_boundary else "mid")
+        boundary += at_boundary
     morae = sum(morae_of)
     out.update(morae=morae,
                articulation_rate=round(morae / phon, 3) if phon > 0 else None,

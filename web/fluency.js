@@ -9,7 +9,12 @@ const flu = {
   mic: null, rec: null, audio: null, timers: [], offs: [],   // offs: listeners to remove on re-render
   warm: 0, warmEnd: null, warmMarks: [], pending: [],
 };
-const FLU_STEPS = [["warmup", "Warm-up"], ["plan", "Plan"], ["deliver", "Tell it ×3"]];
+const FLU_STEPS = [["warmup", "Warm-up"], ["plan", "Plan"], ["tell1", "Tell it"], ["feedback", "Feedback"],
+                   ["tell23", "Tell it again ×2"]];
+/* the step a state is on (the deliveries are split around the feedback) */
+const fluStep = st => st.phase === "deliver" ? (st.delivered === 0 ? "tell1" : "tell23") : st.phase;
+const fluStepAvailable = (st, step) => step.startsWith("tell") ? st.available.includes("deliver")
+  : st.available.includes(step);
 const FLU_SUMMARY = [   // [key, label, unit, digits]
   ["mid_clause_pauses_per_min", "Mid-clause pauses", "/min", 1],
   ["articulation_rate", "Articulation rate", "morae/s", 2],
@@ -78,10 +83,10 @@ function fluRender(v) {
   flu.epoch++;
   fluHalt();
   const st = v.state, ph = st.phase, done = ["done", "aborted"].includes(ph);
-  const order = FLU_STEPS.map(s => s[0]);
-  $("#flu-steps").innerHTML = FLU_STEPS.map(([p, label]) => {
-    const cls = p === ph ? "now" : !st.available.includes(p) ? "off" : done || order.indexOf(p) < order.indexOf(ph) ? "past" : "";
-    return `<span class="${cls}">${p === "deliver" && ph === "deliver" ? `Tell it ${st.delivered + 1} of ${st.deliveries}` : label}</span>`;
+  const order = FLU_STEPS.map(s => s[0]), now = fluStep(st);
+  $("#flu-steps").innerHTML = FLU_STEPS.filter(([p]) => p !== "feedback" || st.deliveries > 1).map(([p, label]) => {
+    const cls = p === now ? "now" : !fluStepAvailable(st, p) ? "off" : done || order.indexOf(p) < order.indexOf(now) ? "past" : "";
+    return `<span class="${cls}">${label}</span>`;
   }).join("");
   $("#flu-skip").classList.toggle("hidden", done);
   $("#flu-abort").classList.toggle("hidden", done);
@@ -90,7 +95,7 @@ function fluRender(v) {
   if (flu.micBlocked) notes.push("Microphone blocked: allow it in the browser, then start again. The warm-up still works without it.");
   st.degraded.forEach(d => notes.push(d.detail));
   $("#flu-notice").innerHTML = notes.map(n => `<div class="notice">${icon("info")} ${esc(n)}</div>`).join("");
-  ({ warmup: fluWarmup, plan: fluPlan, deliver: fluDeliver }[ph] || fluSummary)(v);
+  ({ warmup: fluWarmup, plan: fluPlan, deliver: fluDeliver, feedback: fluFeedback }[ph] || fluSummary)(v);
 }
 
 /* resolves on one of the keys or a tap on el */
@@ -272,11 +277,77 @@ function fluDeliver(v) {
     if (ep !== flu.epoch) return;
     const used = r.metrics && r.metrics.filled != null ? `${Math.round(r.metrics.filled * 100)}% of the time used` : "Recorded";
     const silent = r.metrics && !r.metrics.speaking_time_s;
+    const nextLabel = n === 1 && st.deliveries > 1 && st.available.includes("feedback") ? "Feedback"
+      : n < st.deliveries ? "Next listener" : "See how it went";
     $("#flu-result").innerHTML = (silent ? `<p class="flu-warn">${icon("mic")} No speech in that recording. Check the mic meter at the top.</p>`
       : `<p class="sub">${used}.</p>`) +
-      `<button class="btn primary" id="flu-next">${n < st.deliveries ? "Next listener" : "See how it went"}</button>`;
+      `<button class="btn primary" id="flu-next">${nextLabel}</button>`;
     $("#flu-next").addEventListener("click", () => fluAct("complete"));
   });
+}
+
+/* -------------------------------------------------------------- feedback */
+/* After telling 1 only: the transcript with pauses marked, then at most two
+   targets, each a prompt first (hear yourself, try again), the model after. */
+async function fluFeedback(v) {
+  const ep = flu.epoch;
+  $("#flu-body").innerHTML = fluLoading("Looking at your first telling…");
+  const r = await api.get(`/api/fluency/sessions/${flu.sid}/feedback`);
+  if (ep !== flu.epoch) return;
+  if (r.error) { $("#flu-body").innerHTML = `<div class="scene-card">⚠️ ${esc(r.error)}</div>`; return; }
+  const pausesAfter = {};
+  r.pauses.forEach(p => { if (p.after != null) pausesAfter[p.after] = p; });
+  const mark = p => `<span class="flu-pause ${p.location === "mid" ? "mid" : ""}" title="${p.location === "mid"
+    ? "a pause inside a clause" : "a pause between clauses"}">${(p.ms / 1000).toFixed(1)}s</span>`;
+  const transcript = r.words.length
+    ? `<p class="flu-transcript">${r.words.map((w, k) => esc(w) + (pausesAfter[k] ? mark(pausesAfter[k]) : "")).join("")}</p>
+       <p class="sub">Highlighted: pauses inside a clause, where a word or the next piece of the sentence didn't
+         come. Pauses between sentences are normal planning.</p>`
+    : `<p class="sub">The recording wasn't clear enough to correct anything, so here's your timing only:
+         ${r.pause_count} pauses${r.mid_clause_pauses_per_min != null ? `, ${(+r.mid_clause_pauses_per_min).toFixed(1)} inside clauses per minute` : ""}.</p>`;
+  const note = { none: "Nothing that needs fixing. Tell it again and keep it moving.",
+                 llm_down: "Corrections aren't available right now (no connection to Claude).",
+                 unsure: "" }[r.status] ?? "";
+  $("#flu-body").innerHTML = `<div class="flu-card">
+    <div class="flu-top"><b>Your first telling</b></div>
+    ${transcript}
+    <div id="flu-targets">${note ? `<p>${esc(note)}</p>` : ""}</div>
+    <div class="flu-controls"><button class="btn primary ${r.targets.length ? "hidden" : ""}" id="flu-go">Tell it again</button></div></div>`;
+  $("#flu-go").addEventListener("click", () => fluAct("complete"));
+
+  for (let k = 0; k < r.targets.length; k++) {
+    if (ep !== flu.epoch) return;
+    const t = r.targets[k];
+    $("#flu-targets").innerHTML = `<div class="flu-target">
+      <div class="flu-kind">${k + 1} of ${r.targets.length}</div>
+      <div class="flu-prompt">${esc(t.cue)}</div>
+      <p class="sub">You said: 「${esc(t.said)}」</p>
+      <div class="flu-controls">
+        ${t.clip ? `<button class="btn" id="flu-hear">${icon("volume-2")} Hear yourself</button>` : ""}
+        <button class="btn primary" id="flu-try">Say it again, then <kbd>→</kbd></button>
+      </div>
+      <div id="flu-model"></div></div>`;
+    if (t.clip) {
+      const url = `/api/fluency/sessions/${flu.sid}/clip?start=${t.clip.start}&end=${t.clip.end}`;
+      $("#flu-hear").addEventListener("click", () => { const a = new Audio(url); flu.audio = a; a.play().catch(() => {}); });
+    }
+    await fluPress($("#flu-try"), ["ArrowRight"]);
+    if (ep !== flu.epoch) return;
+    $("#flu-try").classList.add("hidden");
+    $("#flu-model").innerHTML = `<div class="flu-answer">${fluJa(t.model_tokens, t.model)}</div>
+      <p class="sub">${esc(t.english)}${t.why ? ` · ${esc(t.why)}` : ""}</p>
+      <p class="sub">Was this a real mistake?
+        <button class="btn small" id="flu-yes">${icon("check")} Yes <kbd>1</kbd></button>
+        <button class="btn small" id="flu-no">${icon("x")} No, misheard or fine <kbd>2</kbd></button></p>`;
+    if (v.plan.tts) fluSay(t.model).catch(() => {});
+    const right = await fluMark();
+    if (ep !== flu.epoch) return;
+    fluApi(`feedback/${k}`, { right });
+  }
+  if (r.targets.length) {
+    $("#flu-targets").innerHTML = `<p>That's it. Tell it again, new listener, less time.</p>`;
+    $("#flu-go").classList.remove("hidden");
+  }
 }
 
 /* --------------------------------------------------------------- summary */

@@ -4,7 +4,7 @@ Timestamps from the client are epoch seconds (its clock): prompt_end is when
 the prompt finished and recording began, so voice onset in the recording is
 the response latency."""
 from fastapi import APIRouter, Body, File, Form, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .. import db, llm
 from ..learner import service as learner
@@ -90,3 +90,33 @@ def delivery(sid: int, audio: UploadFile = File(...)):
         return service.delivery(sid, audio.file.read())
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=409)
+
+
+@router.get("/sessions/{sid}/feedback")
+def feedback(sid: int):                 # sync: the first call asks Claude
+    try:
+        return service.feedback_view(sid, *_llm())
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+
+
+@router.get("/sessions/{sid}/clip")
+def clip(sid: int, start: float, end: float):
+    """The learner's own words from telling 1 (only while the session lasts)."""
+    wav = service.feedback_clip(sid, start, end)
+    if wav is None:
+        return JSONResponse({"error": "that recording is gone"}, status_code=404)
+    return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/sessions/{sid}/feedback/{index}")
+def verdict(sid: int, index: int, body: dict = Body(...)):
+    try:
+        return service.feedback_verdict(sid, index, bool(body.get("right")))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=404)
+
+
+@router.get("/feedback/stats")
+def feedback_stats():
+    return service.feedback_stats()

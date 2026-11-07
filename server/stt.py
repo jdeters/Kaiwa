@@ -85,6 +85,20 @@ def clip(wav_bytes: bytes, seconds: float) -> bytes:
     return out.getvalue()
 
 
+def cut(wav_bytes: bytes, start: float, end: float) -> bytes:
+    """The stretch [start, end] seconds of a 16-bit PCM WAV (a learner's own
+    clip, replayed in feedback)."""
+    with wave.open(io.BytesIO(wav_bytes)) as w:
+        params, rate = w.getparams(), w.getframerate()
+        w.setpos(min(w.getnframes(), max(0, int(start * rate))))
+        frames = w.readframes(max(0, int((end - start) * rate)))
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(frames)
+    return out.getvalue()
+
+
 def audio_check(wav_bytes: bytes) -> dict:
     """What a recording holds: length, peak and RMS level (dBFS) and seconds of
     speech by Silero VAD. Tells a silent or too-quiet microphone apart from
