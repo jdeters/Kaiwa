@@ -76,8 +76,9 @@ def partner_turn(sid: int):                   # sync: Claude writes, the validat
                                 extra_system=partner.scene_prompt(session["scene"], session["targets"], name))
     avoid = partner.unsaid_targets(session["targets"], [m["text"] for m in msgs if m["role"] == "learner"], profile)
     try:
+        editor = content.claude_json(client, model, partner.EDITOR_SYSTEM, partner.EDITOR_SCHEMA)
         t = partner.turn(draft, profile, concepts, partner.history(msgs), avoid,
-                         config.load()["roleplay_partner_drafts"])
+                         config.load()["roleplay_partner_drafts"], editor=editor, scene=session["scene"])
     except Exception as e:
         return _err(f"The partner couldn't reply: {e}", 502)
     mid = db.add_roleplay_message(sid, "partner", t["japanese"], t["reading"], t["english"],

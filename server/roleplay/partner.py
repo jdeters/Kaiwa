@@ -116,10 +116,13 @@ These are things the learner knows (id: what it is):
 {listed}
 
 Pick 2 or 3 of them (no more) that could all come up naturally in ONE plausible, simple everyday \
-situation (include a grammar item if one fits), and design that situation so the learner has a real \
-reason to write them: give the learner a clear goal, something they need to find out, arrange or tell. \
+situation, and design that situation so the learner has a real reason to write them: give the learner a clear goal, something they need to find out, arrange or tell. \
 About 10 minutes of short typed exchanges: one clear purpose, with room for small talk. The partner \
 starts.
+
+Grammar items are optional: choose one only if the situation calls for it on its own. Never build \
+the goal around a grammar pattern ("say whose game it was, using の"): the goal is something a real \
+person would want to say or find out.
 
 Word targets are for the learner to bring up, so keep them out of the setting and the partner's side: \
 with 土曜日 as a target, don't set the scene on a Saturday.
@@ -142,8 +145,9 @@ Return JSON:
 It must agree with the intro.
 - intro: 2–3 short sentences of ENGLISH, addressed to the learner as "you", setting the scene and \
 saying what they want to tell or ask. English only: never give the Japanese words.
-- key_words: the Japanese words (dictionary form, from the vocabulary above) for the place, things \
-and actions the scene is about, e.g. ["本屋", "本", "買う"]
+- key_words: EVERY Japanese word (dictionary form) the conversation will need for the place, things, \
+events and actions it's about, e.g. ["本屋", "本", "買う"]; a soccer game needs 試合 as well as \
+サッカー. List them even if they're not in the vocabulary: unknown ones send the scene back.
 - targets: the ids you chose, exactly as listed"""
 
 
@@ -224,20 +228,65 @@ def _target_violations(text: str, profile: Profile, avoid: set) -> list:
 
 
 def _repair(drafts: list) -> str:
-    lines = ["That reply was rejected because it uses language the learner hasn't learned."]
+    lines = ["That reply was rejected."]
     for d in drafts:
         lines.append(f"\nDraft: {d['japanese']}")
         lines += [f"- {v}" for v in d["violations"]]
-    lines.append("\nWrite a new reply that avoids every problem above. Replace unknown words with known "
-                 "ones or rephrase more simply. Same JSON.")
+    lines.append("\nWrite a new reply that avoids every problem above. If what you meant needs a word the "
+                 "learner doesn't know, say something DIFFERENT that makes sense with known words (a "
+                 "simpler question, another topic in the scene). Never swap in a known word that changes "
+                 "the meaning: 誰の試合 → 誰のサッカー is nonsense. Same JSON.")
     return "\n".join(lines)
 
 
+# ------------------------------------------------------------------ the native-editor check
+
+EDITOR_SCHEMA = {
+    "type": "object",
+    "properties": {"bad": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"sentence": {"type": "string"}, "why": {"type": "string"}},
+        "required": ["sentence", "why"], "additionalProperties": False}}},
+    "required": ["bad"],
+    "additionalProperties": False,
+}
+
+EDITOR_SYSTEM = """You are a native Japanese editor checking the partner's next line in a beginner's \
+roleplay. The Japanese is deliberately simple; simple is fine, and so is a short or plain reply. Flag a \
+sentence only if a native speaker would object: it is ungrammatical, means nothing or something odd \
+(誰のサッカーでしたか "whose soccer was it?"), uses a word in the wrong sense, doesn't fit the scene or \
+what was just said, or the English doesn't match the Japanese. Return JSON: bad [{sentence (copied \
+exactly), why (short)}]; [] if it's fine."""
+
+
+def editor_request(scene: dict, conversation: list, line: dict) -> str:
+    said = [f"{'Partner' if m['role'] == 'assistant' else 'Learner'}: {m['content']}"
+            for m in conversation[-6:] if m["content"] != OPENER]
+    return (f"Scene: {scene.get('title', '')}. {scene.get('setting', '')} The partner is "
+            f"{scene.get('ai_role', '')}.\n"
+            + ("Conversation so far:\n" + "\n".join(said) + "\n" if said else "The partner speaks first.\n")
+            + f"The partner's next line: {line['japanese']}\nIts English: {line['english']}")
+
+
+def edited(editor, scene: dict, conversation: list, line: dict) -> list:
+    """The sentences a native editor objects to: ["「…」: why"]. editor(messages)
+    -> dict (the LLM with EDITOR_SYSTEM and EDITOR_SCHEMA); None skips the check."""
+    if editor is None:
+        return []
+    try:
+        out = editor([{"role": "user", "content": editor_request(scene, conversation, line)}])
+    except Exception:          # the editor is a safeguard: a failed call doesn't block the turn
+        return []
+    return [f"[editor] 「{b['sentence']}」: {b.get('why', '')}" for b in out.get("bad") or [] if b.get("sentence")]
+
+
 def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set = frozenset(),
-         max_drafts: int = 3) -> dict:
+         max_drafts: int = 3, editor=None, scene: dict | None = None) -> dict:
     """One partner line. draft(messages) -> {japanese, reading, english} (the LLM
-    with the partner's system prompts). Returns {japanese, reading, english,
-    drafts, rejected, salvaged}."""
+    with the partner's system prompts). A draft that passes the validator goes to
+    the native-editor check (editor; None skips it): known words can still make
+    nonsense (誰のサッカー). Returns {japanese, reading, english, drafts, rejected,
+    salvaged}."""
     drafts = []
     for _ in range(max_drafts):
         extra = [{"role": "assistant", "content": json.dumps({k: drafts[-1][k] for k in REPLY_SCHEMA["required"]},
@@ -250,6 +299,8 @@ def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set
         d["violations"] = [str(v) for v in r.violations] + _target_violations(d["japanese"], profile, avoid)
         if not d["japanese"]:
             d["violations"].append("empty reply")
+        if all(v.startswith("[target]") for v in d["violations"]):   # usable as is, or as a fallback
+            d["violations"] += edited(editor, scene or {}, conversation, d)
         drafts.append(d)
         if not d["violations"]:
             break
@@ -261,19 +312,25 @@ def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set
     if best:
         return {"japanese": best["japanese"], "reading": best["reading"], "english": best["english"],
                 "drafts": len(drafts), "rejected": rejected, "salvaged": False}
-    text = salvage(sorted(drafts, key=lambda d: len(d["violations"])), profile, concepts, avoid)
+    flagged = {v.split("「", 1)[1].split("」", 1)[0] for d in drafts for v in d["violations"]
+               if v.startswith("[editor]")}
+    text = salvage(sorted(drafts, key=lambda d: len(d["violations"])), profile, concepts, avoid, flagged)
     return {"japanese": text, "reading": "", "english": "", "drafts": len(drafts), "rejected": rejected,
             "salvaged": True}
 
 
-def salvage(drafts: list, profile: Profile, concepts: dict, avoid: set = frozenset()) -> str:
+def salvage(drafts: list, profile: Profile, concepts: dict, avoid: set = frozenset(),
+            flagged: set = frozenset()) -> str:
     """Valid sentences from the least-bad draft, plus a valid question from
-    another draft if it has none; そうですか。 if nothing passes."""
+    another draft if it has none; そうですか。 if nothing passes. Sentences the
+    native editor flagged are never kept."""
+    norm = lambda x: x.strip().rstrip("。？?！!")
+    bad = {norm(p) for f in flagged for p in re.findall(r"[^。！？!?]+[。！？!?]?", f)}   # a flag may span sentences
     def ok_sentences(d):
         parts = re.findall(r"[^。！？!?]+[。！？!?]?", d["japanese"])
         return [p.strip() for p in parts if p.strip()
                 and validator.validate(p.strip(), profile, concepts).ok
-                and not _target_violations(p.strip(), profile, avoid)]
+                and not _target_violations(p.strip(), profile, avoid) and norm(p) not in bad]
     keep = ok_sentences(drafts[0]) if drafts else []
     is_q = lambda s: s.endswith(("か。", "？", "?", "か")) and s.rstrip("。？?") != "そうですか"
     if not any(is_q(s) for s in keep):

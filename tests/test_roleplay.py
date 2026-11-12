@@ -68,6 +68,39 @@ def test_partner_salvages_the_valid_sentences_when_no_draft_passes():
     assert t["salvaged"] and t["japanese"] == "昨日、本を読みました。"
 
 
+def test_known_words_that_make_nonsense_go_back_to_the_editor():
+    draft, calls = _drafter({"japanese": "映画は誰の友達ですか。", "reading": "", "english": "Whose friend is the movie?"},
+                            {"japanese": "昨日、何を見ましたか。", "reading": "", "english": "What did you watch yesterday?"})
+    editor, ecalls = _drafter({"bad": [{"sentence": "映画は誰の友達ですか。", "why": "odd question"}]}, {"bad": []})
+    t = partner.turn(draft, P, CONCEPTS, partner.history([]), editor=editor, scene={"title": "Weekend"})
+    assert t["japanese"] == "昨日、何を見ましたか。" and t["drafts"] == 2
+    assert "odd question" in calls[1][-1]["content"] and "Never swap" in calls[1][-1]["content"]
+    assert "Weekend" in ecalls[0][0]["content"]
+
+
+def test_a_flagged_sentence_is_never_salvaged_and_a_failed_editor_doesnt_block():
+    draft, _ = _drafter({"japanese": "そうですか。映画は誰の友達ですか。", "reading": "", "english": ""})
+    editor, _ = _drafter({"bad": [{"sentence": "映画は誰の友達ですか", "why": "odd"}]})
+    t = partner.turn(draft, P, CONCEPTS, partner.history([]), max_drafts=2, editor=editor)
+    assert t["salvaged"] and t["japanese"] == "そうですか。"
+
+    draft, _ = _drafter({"japanese": "そうですか。映画は誰の友達ですか。", "reading": "", "english": ""})
+    editor, _ = _drafter({"bad": [{"sentence": "そうですか。映画は誰の友達ですか。", "why": "spans both"}]})
+    assert partner.turn(draft, P, CONCEPTS, partner.history([]), max_drafts=1, editor=editor)["japanese"] == "そうですか。"
+
+    def broken(messages):
+        raise RuntimeError("no network")
+    draft, _ = _drafter({"japanese": "昨日、何を見ましたか。", "reading": "", "english": ""})
+    assert partner.turn(draft, P, CONCEPTS, partner.history([]), editor=broken)["japanese"] == "昨日、何を見ましたか。"
+
+
+def test_a_draft_that_only_says_a_target_still_needs_the_editor():
+    draft, _ = _drafter({"japanese": "映画は誰の友達ですか。", "reading": "", "english": ""})
+    editor, _ = _drafter({"bad": [{"sentence": "映画は誰の友達ですか。", "why": "nonsense"}]})
+    t = partner.turn(draft, P, CONCEPTS, partner.history([]), {"映画"}, max_drafts=2, editor=editor)
+    assert t["salvaged"] and t["japanese"] == "そうですか。"
+
+
 def test_scene_with_unknown_key_words_is_redesigned():
     bad = {"title": "Pharmacy", "setting": "", "ai_role": "", "user_role": "", "goal": "", "intro": "",
            "key_words": ["薬"], "targets": ["映画"]}
@@ -142,8 +175,10 @@ def flow(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "_not_ready", lambda: None)
     monkeypatch.setattr(partner, "pick_pool", lambda items, cfg, rng=None: [W("映画"), W("友達")])
     names = {id(partner.SCENE_SCHEMA): "scene", id(partner.REPLY_SCHEMA): "reply",
-             id(writing.CHECK_SCHEMA): "check", id(writing.HINT_SCHEMA): "hint"}
+             id(writing.CHECK_SCHEMA): "check", id(writing.HINT_SCHEMA): "hint",
+             id(partner.EDITOR_SCHEMA): "editor"}
     script = {k: [] for k in names.values()}
+    script["editor"] = [{"bad": []}] * 50
     seen = []
 
     def claude_json(client, model, system, schema, effort="low", extra_system=""):
@@ -174,7 +209,7 @@ def test_a_marked_reply_is_repaired_before_the_answer_and_the_partner_waits(flow
     sid = _ok(api.start())["session_id"]
     script["reply"] += [REPLY("昨日、何をしましたか。")]
     _ok(api.partner_turn(sid))
-    assert "Weekend plans" in seen[-1][2]                          # the scene rides in the second block
+    assert any(name == "reply" and "Weekend plans" in extra for name, _, extra in seen)   # the scene's own block
 
     script["check"] += [MARKED]
     w = _ok(api.write(sid, {"text": "友達を映画を見ました。"}))
