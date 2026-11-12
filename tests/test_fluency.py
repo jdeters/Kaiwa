@@ -127,6 +127,13 @@ def test_eligible_snapshot_keeps_only_well_known_material():
     assert report["lessons"] == {"jfbp-r4-kana": [6]}
 
 
+def test_word_exceptions_count_as_known_without_a_card():
+    rec = {"lemma": "reading:いい", "reading": "いい", "cards": [], "textbook_lessons": [["jfbp-r4-kana", 9]]}
+    assert E.record_eligible(rec, CFG, NOW, {}, date.fromtimestamp(NOW))
+    assert not E.record_eligible({**rec, "lemma": "reading:ふくろ", "reading": "ふくろ"}, CFG, NOW, {},
+                                 date.fromtimestamp(NOW))
+
+
 def test_textbook_only_words_need_anki_evidence_but_are_kept_in_the_list():
     now = NOW
     today = date.fromtimestamp(now)
@@ -288,6 +295,13 @@ def test_cast_names_and_numerals_pass_other_names_fail():
     assert validator.validate("ジャスティンさんと映画を見ました。", p, names=names).ok
     r = validator.validate("鈴木さんと映画を見ました。", p, names=names)
     assert [v.text for v in r.violations] == ["鈴木"]
+
+
+def test_a_grammar_problem_doesnt_turn_allowed_names_into_problems():
+    p = _scene_profile()
+    for names in (None, {"田中"}):
+        r = validator.validate("田中さんが本を読みました。", p, names=names)   # が: not learned
+        assert [v.kind for v in r.violations] == ["grammar"], names
 
 
 def test_kanji_homophones_of_known_words_fail():

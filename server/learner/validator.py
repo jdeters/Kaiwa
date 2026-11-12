@@ -85,8 +85,8 @@ def validate(text: str, profile: Profile, concepts: dict | None = None,
             continue
         if any(o in profile.grammar for o in h.options):
             continue
-        names = " / ".join(concepts[o]["name"] for o in h.options if o in concepts)
-        res.violations.append(Violation("grammar", span, f"uses {h.label} ({names}), not learned yet"))
+        which = " / ".join(concepts[o]["name"] for o in h.options if o in concepts)
+        res.violations.append(Violation("grammar", span, f"uses {h.label} ({which}), not learned yet"))
 
     for i, t in enumerate(toks):
         if i in exempt or i in function or t.pos1 in _SKIP_POS or not t.content:

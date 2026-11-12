@@ -22,6 +22,10 @@ grammar_min_days_since_chapter: 14
 # known, and some aren't (ふくろ). They stay in the profile, listed in the
 # eligibility report, for adding back later. Off: the 14-day lesson rule admits them.
 word_requires_anki_card: true
+# Words that count as known without an Anki card (by reading or written form),
+# for both speaking and reading: ones too basic to leave out, which the deck
+# doesn't happen to have. いい／よい: taught in JFBP lessons 5–9, no Core 2000 card.
+word_exceptions: ["いい", "よい"]
 
 # --- Content: made and checked ahead of time ---------------------------------
 # Every generated line passes the validator; a failing draft gets this many

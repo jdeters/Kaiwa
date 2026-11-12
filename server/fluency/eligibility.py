@@ -59,7 +59,11 @@ def lesson_eligible(completed: date | None, today: date, cfg: dict) -> bool:
 def record_eligible(rec: dict, cfg: dict, now: float, lesson_dates: dict, today: date) -> bool:
     """A word or phrase from the profile: any of its Anki cards qualifies, or
     (only with word_requires_anki_card off) a textbook chapter that teaches it.
-    lesson_dates: {book: {lesson: date}}."""
+    lesson_dates: {book: {lesson: date}}. Words in `word_exceptions` (by
+    reading, written form or id) are known regardless."""
+    exceptions = set(cfg.get("word_exceptions") or ())
+    if exceptions & {rec.get("reading"), rec.get("text"), rec.get("lemma")} - {None}:
+        return True
     if any(card_eligible(c, cfg, now)[0] for c in rec.get("cards", ())):
         return True
     if cfg["word_requires_anki_card"]:
