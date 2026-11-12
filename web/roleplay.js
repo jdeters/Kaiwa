@@ -9,12 +9,24 @@ const RP_JA = /[぀-ヿ㐀-鿿]/;
 
 $("#card-roleplay").addEventListener("click", rpStart);
 $("#rp-back").addEventListener("click", () => show("home"));
-/* furigana: hidden on words you know (try the reading, then tap to check);
-   the toggle shows it on everything */
+/* furigana: on everything by default; off, it's hidden on words you know
+   (try the reading, then tap to check) */
 $("#rp-furigana").addEventListener("change", e => {
   $("#messages").classList.toggle("rp-all-furigana", e.target.checked);
   api.post("/api/settings", { roleplay_furigana_all: e.target.checked });
   state.settings.roleplay_furigana_all = e.target.checked;
+  const h = $(".rp-howto-text"); if (h) h.textContent = rpHowto();
+});
+const rpHowto = () => $("#rp-furigana").checked
+  ? "Tap a word for its English. Turn off “all ふりがな” to hide furigana on words you know and test your reading."
+  : "Furigana is hidden on words you know: read them yourself, tap a word to check its reading, and tap again for its English.";
+
+/* speak each partner line aloud as it arrives (and the latest one, when turned on) */
+$("#rp-autoplay").addEventListener("change", e => {
+  api.post("/api/settings", { roleplay_autoplay: e.target.checked });
+  state.settings.roleplay_autoplay = e.target.checked;
+  if (e.target.checked && rp.lastSpeak) rpSay(rp.lastSpeak, 1.0);
+  if (!e.target.checked) rpLeave();
 });
 $("#rp-end").addEventListener("click", rpEnd);
 
@@ -46,8 +58,10 @@ async function rpStart() {
   show("chat");
   rpSetKana(state.settings.romaji_input !== false);
   rpLoadIme();
-  $("#rp-furigana").checked = !!state.settings.roleplay_furigana_all;
+  $("#rp-furigana").checked = state.settings.roleplay_furigana_all !== false;
   $("#messages").classList.toggle("rp-all-furigana", $("#rp-furigana").checked);
+  $("#rp-autoplay").checked = !!state.settings.roleplay_autoplay;
+  rp.lastSpeak = "";
   $("#rp-title").textContent = "Typed roleplay";
   $("#rp-sub").textContent = "";
   $("#hints").classList.add("hidden");
@@ -66,8 +80,7 @@ async function rpStart() {
     <p>${esc(s.intro)}</p>
     <div class="scene-roles"><span><b>You:</b> ${esc(s.user_role)}</span><span><b>Them:</b> ${esc(s.ai_role)}</span></div>
     ${grammar ? `<div class="scene-grammar"><div class="scene-sub">${icon("target")} Grammar to use</div>${grammar}</div>` : ""}
-    <p class="sub rp-howto">Furigana is hidden on words you know: read them yourself, tap a word to check its
-      reading, and tap again for its English.${v.warning ? `<br>${icon("info")} ${esc(v.warning)}` : ""}</p>
+    <p class="sub rp-howto"><span class="rp-howto-text">${esc(rpHowto())}</span>${v.warning ? `<br>${icon("info")} ${esc(v.warning)}` : ""}</p>
   </div>`;
   rpPartner();
 }
@@ -95,6 +108,8 @@ async function rpPartner() {
   en.addEventListener("click", () => { $(".trans-line", bubble).classList.toggle("hidden"); rpScroll(); });
   div.appendChild(acts);
   rpScroll();
+  rp.lastSpeak = m.speak;
+  if ($("#rp-autoplay").checked) rpSay(m.speak, 1.0);
   rpComposer(true);
 }
 

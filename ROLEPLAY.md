@@ -30,7 +30,9 @@ Words a scene was built around in the last `roleplay_fresh_sessions` (3) scenes 
 
 ## Reading: furigana on tap
 
-Furigana is **hidden on words you know** (the ones on your Anki cards): read them, and tap a word to check its reading. Tap it again, or tap any other word, for a short English gloss: the card's meaning for a known word, the dictionary for anything else (a name). English glosses beat Japanese ones, especially for beginners (Yanagisawa et al. 2020; Kim et al. 2020). Furigana stays on words that aren't on your cards (何, names, counters). The **all ふりがな** toggle shows it everywhere.
+**All ふりがな is on by default** (your choice): tap any word for a short English gloss. Turn it off and furigana is **hidden on words you know** (the ones on your Anki cards): read them, and tap a word to check its reading. Tap it again, or tap any other word, for the gloss: the card's meaning for a known word, the dictionary for anything else (a name). English glosses beat Japanese ones, especially for beginners (Yanagisawa et al. 2020; Kim et al. 2020). With it off, furigana stays on words that aren't on your cards (何, names, counters). Reading taps are only logged with it off.
+
+**Speak aloud** (off by default) reads each partner line as it arrives, and the latest one when you turn it on, so you can listen as well as read. *Play* / *Slow* work either way.
 
 Why hide it: trying to recall a reading before checking it is retrieval practice, which beat restudy in Long et al. 2026 (Japanese kana words, 74.6% vs 64.2% recognition at 30 days). There's no controlled test of hidden furigana in second-language reading, so this is the note's inference (low confidence), and the tap log is how to see what it does for you.
 
