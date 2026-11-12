@@ -47,6 +47,7 @@ don't talk about your own life. いらっしゃいませ is only staff greeting 
 - When the learner asks you something, answer properly, with a little detail.
 - Polite です／ます style.
 - Standard Japanese spelling with kanji where normal; the app adds furigana. No romaji, no English.
+- Greetings in kana, as they're normally written: こんにちは, こんばんは (not 今日は, 今晩は).
 - Write numbers with Arabic digits: 3時, 2,000円, 4人.
 - Use only words from the vocabulary list, the always-allowed words, numbers, and people's or \
 places' names. Conjugate only with the grammar listed. Say something simpler rather than reach beyond it.
@@ -92,16 +93,6 @@ SETTINGS = [
 ]
 
 MAX_TARGETS = 3
-
-
-def pick_pool(items: list, cfg: dict, rng: random.Random | None = None) -> list:
-    """A random pool of known items for a scene to choose from (due-word
-    selection from Anki is a later step: the plan's priority 2)."""
-    rng = rng or random.Random()
-    gram = [t for t in items if t["kind"] == "grammar"]
-    words = [t for t in items if t["kind"] == "word"]
-    return (rng.sample(gram, min(cfg["roleplay_pool_grammar"], len(gram)))
-            + rng.sample(words, min(cfg["roleplay_pool_words"], len(words))))
 
 
 def scene_request(pool: list, recent: list, rng: random.Random) -> str:

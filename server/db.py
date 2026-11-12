@@ -119,6 +119,16 @@ CREATE TABLE IF NOT EXISTS roleplay_messages (
     ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS roleplay_messages_session ON roleplay_messages(session_id);
+CREATE TABLE IF NOT EXISTS roleplay_events (   -- known words in roleplay (roleplay/tracking.py); never Anki grades
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    message_id INTEGER,
+    item_id TEXT NOT NULL,         -- word id (lemma) or grammar id
+    kind TEXT NOT NULL,            -- target | exposure | reading | meaning | hint | use | error
+    detail TEXT,                   -- use: repaired | hint
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS roleplay_events_item ON roleplay_events(item_id);
 CREATE TABLE IF NOT EXISTS generation_log (    -- every generation attempt's outcome
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -462,6 +472,29 @@ def roleplay_messages(session_id: int) -> list:
 def update_roleplay_message(mid: int, text: str, meta: dict):
     with _conn() as c:
         c.execute("UPDATE roleplay_messages SET text=?, meta=? WHERE id=?", (text, _json(meta), mid))
+
+
+def add_roleplay_events(session_id: int, message_id: int | None, rows: list):
+    """rows: [(item_id, kind, detail)]."""
+    now = time.time()
+    with _conn() as c:
+        c.executemany("INSERT INTO roleplay_events (session_id, message_id, item_id, kind, detail, ts)"
+                      " VALUES (?,?,?,?,?,?)",
+                      [(session_id, message_id, i, k, d or "", now) for i, k, d in rows])
+
+
+def roleplay_events(session_id: int | None = None, kinds: tuple = ()) -> list:
+    q, args, where = "SELECT * FROM roleplay_events", [], []
+    if session_id is not None:
+        where.append("session_id=?")
+        args.append(session_id)
+    if kinds:
+        where.append(f"kind IN ({','.join('?' * len(kinds))})")
+        args += list(kinds)
+    if where:
+        q += " WHERE " + " AND ".join(where)
+    with _conn() as c:
+        return [dict(r) for r in c.execute(q + " ORDER BY id", args)]
 
 
 # ------------------------------------------------------------------ generation health

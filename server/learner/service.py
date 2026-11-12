@@ -212,10 +212,11 @@ def reading_gaps(p: Profile | None = None) -> list:
     return out
 
 
-def tokens(text: str, reading: str | None = None) -> list:
+def tokens(text: str, reading: str | None = None, tags: list | None = None) -> list:
     """Chat-UI tokens for a partner message (also used when a session is reloaded):
-    every kanji kept, with furigana from the model's reading where it fixes UniDic's."""
-    return display.kaiwa_tokens(display.render(text, profile(), reading or None, all_kanji=True))
+    every kanji kept, with furigana from the model's reading where it fixes UniDic's.
+    tags: per-token extras (roleplay.tracking.tag_tokens)."""
+    return display.kaiwa_tokens(display.render(text, profile(), reading or None, all_kanji=True), tags)
 
 
 def show(text: str) -> str:

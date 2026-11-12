@@ -85,4 +85,9 @@ roleplay_word_min_interval_days: 1
 roleplay_word_min_retrievability: 0.0
 roleplay_partner_drafts: 3      # drafts per partner turn before the valid sentences are salvaged
 roleplay_pool_grammar: 2        # a scene chooses 2–3 targets from this many grammar points…
-roleplay_pool_words: 4          # …and this many words, the ones that fit one situation
+roleplay_pool_words: 8          # …and this many words (due, looked up, got wrong), the ones that fit one situation
+# Which known words a scene is built around (tracking.py). The pool is the
+# priority-ordered candidates; the scene picks the 2–3 that fit one situation.
+roleplay_reuse_days: 7          # a word you looked up or got wrong comes back within this
+roleplay_due_window_days: 1     # "due" in Anki: next review within this many days (or overdue)
+roleplay_fresh_sessions: 3      # words a scene was built around rest for this many scenes

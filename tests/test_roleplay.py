@@ -12,7 +12,7 @@ from server.fluency import content
 from server.learner import grammar
 from server.learner import service as learner
 from server.learner.profile import Profile
-from server.roleplay import api, partner, writing
+from server.roleplay import api, partner, tracking, writing
 
 
 def _profile():
@@ -169,11 +169,14 @@ def flow(tmp_path, monkeypatch):
     monkeypatch.setattr(learner, "profile", lambda: P)
     monkeypatch.setattr(learner, "readable", lambda: P)
     monkeypatch.setitem(learner._cache, "concepts", CONCEPTS)
-    monkeypatch.setattr(learner, "tokens", lambda text, reading=None: [])
+    monkeypatch.setattr(learner, "tokens", lambda text, reading=None, tags=None: [{"surface": text, **t} for t in tags or [] if t])
     monkeypatch.setattr(learner, "show", lambda text: text)
     monkeypatch.setattr(api, "_llm", lambda: (None, "test-model"))
     monkeypatch.setattr(api, "_not_ready", lambda: None)
-    monkeypatch.setattr(partner, "pick_pool", lambda items, cfg, rng=None: [W("映画"), W("友達")])
+    monkeypatch.setattr(learner, "prepare_session", lambda: {"warning": None, "eligible": {}})
+    monkeypatch.setattr(tracking, "pick_grammar", lambda items, events, cfg, rng=None: [])
+    monkeypatch.setattr(tracking, "pick_words", lambda items, profile, events, cfg, now=None, rng=None:
+                        [W("映画"), W("友達")])
     names = {id(partner.SCENE_SCHEMA): "scene", id(partner.REPLY_SCHEMA): "reply",
              id(writing.CHECK_SCHEMA): "check", id(writing.HINT_SCHEMA): "hint",
              id(partner.EDITOR_SCHEMA): "editor"}
@@ -229,7 +232,7 @@ def test_a_marked_reply_is_repaired_before_the_answer_and_the_partner_waits(flow
     convo = partner.history(db.roleplay_messages(sid))
     assert convo[-2]["content"] == "友達と映画を見ました。"           # the partner reads the repaired line
     assert _ok(api.end(sid)) == {"replies": 1, "clean_first_time": 0, "marked": 1, "fixed_on_retry": 1,
-                                 "hints": 0}
+                                 "hints": 0, "looked_up": 0}
 
 
 def test_reveal_without_a_retry_and_a_clean_reply_goes_straight_on(flow):
@@ -267,6 +270,57 @@ def test_an_unreachable_checker_lets_the_reply_through(flow, monkeypatch):
     api.partner_turn(sid)
     r = _ok(api.write(sid, {"text": "映画を見ました。"}))             # script["check"] is empty: the call fails
     assert r["ok"] and r["unchecked"]
+
+
+def test_words_are_logged_seen_looked_up_used_and_wrong(flow):
+    script, _ = flow
+    script["scene"] += [SCENE]
+    sid = api.start()["session_id"]
+    assert [(e["item_id"], e["kind"]) for e in db.roleplay_events(sid)] == [("映画", "target")]
+    script["reply"] += [REPLY("昨日、友達と何を見ましたか。")]
+    p = api.partner_turn(sid)
+    assert {e["item_id"] for e in db.roleplay_events(sid, ("exposure",))} == {"昨日", "友達", "見る"}
+    assert {t["item"] for t in p["tokens"]} == {"昨日", "友達", "見る"}          # their furigana starts hidden
+    _ok(api.lookup(p["id"], {"kind": "reading", "item": "昨日"}))
+    assert _ok(api.lookup(p["id"], {"kind": "meaning", "item": "昨日"}))["meaning"] == "yesterday"
+    script["hint"] += [{"word": "本", "pointer": "what you read"}]
+    api.hint(sid, {"attempt": "ほん"})
+    script["check"] += [{"errors": [{"wrong": "友達を", "right": "友達と", "category": "particle",
+                                     "explanation": ""}], "corrected": ""}]
+    w = api.write(sid, {"text": "友達を本を読みました。"})
+    assert not db.roleplay_events(sid, ("use", "error"))                    # not finished yet
+    script["check"] += [CLEAN]
+    api.retry(w["id"], {"text": "友達と本を読みました。"})
+    got = {(e["item_id"], e["kind"], e["detail"]) for e in db.roleplay_events(sid, ("use", "error"))}
+    assert got == {("友達", "use", "repaired"), ("本", "use", "hint"), ("読む", "use", "")}
+    assert api.end(sid)["looked_up"] == 1
+
+
+def test_a_mistake_that_stays_wrong_is_an_error():
+    attempts = [{"text": "友達を本を読みました。", "errors": [{"wrong": "友達を"}]},
+                {"text": "友達を本を読みました。", "errors": [{"wrong": "友達を"}]}]
+    assert tracking.learner_events(attempts, set(), P) == [("友達", "error", ""), ("本", "use", ""),
+                                                           ("読む", "use", "")]
+
+
+def test_scene_words_looked_up_or_wrong_come_back_then_due_then_rest():
+    now = 1_800_000_000.0
+    day = 86400
+    def word(lemma, due_in):
+        return {"lemma": lemma, "reading": lemma, "meaning": "", "tier": "familiar", "source": "t", "lesson": None,
+                "cards": [{"id": 1, "type": 2, "interval": 10, "last_review": now - 10 * day + due_in * day}]}
+    p = Profile({"textbook": "jfbp-r4-kana", "lesson": 10, "phrases": [], "grammar": [],
+                 "words": [word("本", 30), word("犬", 5), word("猫", -2), word("友達", 0.5), word("映画", 20)]})
+    items = [W(w) for w in ("本", "犬", "猫", "友達", "映画")]
+    cfg = {"roleplay_pool_words": 5, "roleplay_reuse_days": 7, "roleplay_due_window_days": 1,
+           "roleplay_fresh_sessions": 3}
+    ev = lambda item, kind, ts, sid=1, detail="": {"item_id": item, "kind": kind, "ts": ts, "session_id": sid,
+                                                   "detail": detail}
+    events = [ev("本", "meaning", now - day),                      # looked up: comes back first
+              ev("映画", "error", now - 2 * day), ev("映画", "use", now - day),   # since written fine
+              ev("犬", "target", now - day, sid=9)]               # a recent scene's word: rests
+    order = [t["item"] for t in tracking.pick_words(items, p, events, cfg, now)]
+    assert order == ["本", "猫", "友達", "映画", "犬"]          # reuse, overdue, due soon, later, resting
 
 
 # ---------------------------------------------------------------- the known set

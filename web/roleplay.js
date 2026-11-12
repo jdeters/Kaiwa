@@ -9,10 +9,19 @@ const RP_JA = /[぀-ヿ㐀-鿿]/;
 
 $("#card-roleplay").addEventListener("click", rpStart);
 $("#rp-back").addEventListener("click", () => show("home"));
-$("#rp-furigana").addEventListener("change", e => $("#messages").classList.toggle("no-furigana", !e.target.checked));
+/* furigana: hidden on words you know (try the reading, then tap to check);
+   the toggle shows it on everything */
+$("#rp-furigana").addEventListener("change", e => {
+  $("#messages").classList.toggle("rp-all-furigana", e.target.checked);
+  api.post("/api/settings", { roleplay_furigana_all: e.target.checked });
+  state.settings.roleplay_furigana_all = e.target.checked;
+});
 $("#rp-end").addEventListener("click", rpEnd);
 
-function rpLeave() { if (rp.audio) { rp.audio.pause(); rp.audio = null; } }
+function rpLeave() {
+  if (rp.audio) { rp.audio.pause(); rp.audio = null; }
+  const g = $("#rp-gloss"); if (g) g.classList.add("hidden");
+}
 
 const rpScroll = () => { const m = $("#messages"); m.scrollTop = m.scrollHeight; };
 function rpMsg(role) {
@@ -37,8 +46,8 @@ async function rpStart() {
   show("chat");
   rpSetKana(state.settings.romaji_input !== false);
   rpLoadIme();
-  $("#rp-furigana").checked = state.settings.furigana !== false;
-  $("#messages").classList.toggle("no-furigana", !$("#rp-furigana").checked);
+  $("#rp-furigana").checked = !!state.settings.roleplay_furigana_all;
+  $("#messages").classList.toggle("rp-all-furigana", $("#rp-furigana").checked);
   $("#rp-title").textContent = "Typed roleplay";
   $("#rp-sub").textContent = "";
   $("#hints").classList.add("hidden");
@@ -57,6 +66,8 @@ async function rpStart() {
     <p>${esc(s.intro)}</p>
     <div class="scene-roles"><span><b>You:</b> ${esc(s.user_role)}</span><span><b>Them:</b> ${esc(s.ai_role)}</span></div>
     ${grammar ? `<div class="scene-grammar"><div class="scene-sub">${icon("target")} Grammar to use</div>${grammar}</div>` : ""}
+    <p class="sub rp-howto">Furigana is hidden on words you know: read them yourself, tap a word to check its
+      reading, and tap again for its English.${v.warning ? `<br>${icon("info")} ${esc(v.warning)}` : ""}</p>
   </div>`;
   rpPartner();
 }
@@ -72,7 +83,8 @@ async function rpPartner() {
     $("button", bubble).addEventListener("click", () => { div.remove(); rpPartner(); });
     return;
   }
-  bubble.innerHTML = renderTokens(m.tokens) + `<div class="trans-line hidden">${esc(m.english || "(no translation)")}</div>`;
+  bubble.innerHTML = rpTokens(m.tokens) + `<div class="trans-line hidden">${esc(m.english || "(no translation)")}</div>`;
+  $$(".tok", bubble).forEach(t => t.addEventListener("click", e => rpTap(e, t, bubble, m.id)));
   const acts = document.createElement("div");
   acts.className = "msg-actions";
   acts.innerHTML = `<button>${icon("volume-2")} Play</button><button>${icon("turtle")} Slow</button>` +
@@ -84,6 +96,49 @@ async function rpPartner() {
   div.appendChild(acts);
   rpScroll();
   rpComposer(true);
+}
+
+/* a partner line: words are tappable; known ones (with an item) start with their furigana hidden */
+function rpTokens(tokens) {
+  return tokens.map(t => {
+    const ruby = t.ruby.map(seg => seg.r ? `<ruby>${esc(seg.t)}<rt>${esc(seg.r)}</rt></ruby>` : esc(seg.t)).join("");
+    if (!t.word) return ruby;
+    const known = t.item != null;
+    return `<span class="tok${known ? " rp-known" : ""}" data-s="${esc(t.surface)}"` +
+      (known ? ` data-item="${esc(t.item)}" data-w="${t.w}"` : "") + `>${ruby}</span>`;
+  }).join("");
+}
+
+/* first tap on a known word: its reading (all its pieces, 土曜 + 日); the next tap,
+   or a tap on any other word: its English. Both are logged as lookups, never Anki grades. */
+async function rpTap(e, tok, bubble, mid) {
+  e.stopPropagation();
+  const item = tok.dataset.item || "";
+  const all = $("#messages").classList.contains("rp-all-furigana");
+  if (item && !all && tok.classList.contains("rp-known")) {
+    $$(`.tok[data-w="${tok.dataset.w}"]`, bubble).forEach(x => x.classList.remove("rp-known"));
+    api.post(`/api/roleplay/messages/${mid}/lookup`, { kind: "reading", item });
+    return;
+  }
+  rpGloss(tok, "…");
+  const r = await api.post(`/api/roleplay/messages/${mid}/lookup`, { kind: "meaning", item, surface: tok.dataset.s })
+    .catch(() => ({}));
+  rpGloss(tok, r.meaning || "(no meaning found)");
+}
+function rpGloss(tok, text) {
+  let pop = $("#rp-gloss");
+  if (!pop) {
+    pop = document.createElement("div");
+    pop.id = "rp-gloss";
+    pop.className = "rp-gloss";
+    document.body.appendChild(pop);
+    document.addEventListener("click", () => pop.classList.add("hidden"));
+  }
+  pop.textContent = text;
+  pop.classList.remove("hidden");
+  const b = tok.getBoundingClientRect();
+  pop.style.left = `${Math.max(8, Math.min(b.left, window.innerWidth - 260))}px`;
+  pop.style.top = `${b.bottom + 6}px`;
 }
 
 function rpSay(text, speed) {
@@ -213,7 +268,8 @@ async function rpEnd() {
   div.className = "scene-card";
   div.innerHTML = `<div class="scene-head">${icon("clipboard-list")} Scene over</div>` +
     `<p>${r.replies || 0} replies written · ${r.clean_first_time || 0} with nothing to fix · ` +
-    `${r.fixed_on_retry || 0} of ${r.marked || 0} marked ones fixed by you · ${r.hints || 0} with a hint</p>` +
+    `${r.fixed_on_retry || 0} of ${r.marked || 0} marked ones fixed by you · ${r.hints || 0} with a hint · ` +
+    `${r.looked_up || 0} words looked up</p>` +
     `<div class="rp-repair-btns"><button class="btn small primary">New scene</button></div>`;
   $("button", div).addEventListener("click", rpStart);
   $("#messages").appendChild(div);

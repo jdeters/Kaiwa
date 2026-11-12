@@ -8,10 +8,10 @@ import random
 from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse
 
-from .. import db, jp, llm
+from .. import db, dictionary, llm
 from ..fluency import config, content
 from ..learner import service as learner
-from . import partner, writing
+from . import partner, tracking, writing
 
 router = APIRouter(prefix="/api/roleplay")
 
@@ -33,8 +33,10 @@ def _not_ready():
 
 
 def _partner_view(m: dict) -> dict:
+    """Known words carry their word id ("item"): their furigana starts hidden."""
+    tags = tracking.tag_tokens(m["text"], learner.readable())
     return {"id": m["id"], "role": "partner", "speak": m["text"], "english": m["english"] or "",
-            "tokens": learner.tokens(m["text"], m["reading"] or None), "romaji": jp.romaji(m["text"])}
+            "tokens": learner.tokens(m["text"], m["reading"] or None, tags)}
 
 
 def _last_partner_line(messages: list) -> str:
@@ -46,16 +48,20 @@ def start():                                  # sync: designs the scene with Cla
     err = _not_ready()
     if err:
         return _err(err, 503)
+    warning = learner.prepare_session()["warning"]      # today's Anki reviews: what's due now
     profile, concepts = learner.readable(), learner._cache["concepts"]
     client, model = _llm()
-    pool = partner.pick_pool(content.items(profile, concepts), config.load(), random.Random())
+    cfg, rng, events = config.load(), random.Random(), db.roleplay_events()
+    items = content.items(profile, concepts)
+    pool = tracking.pick_grammar(items, events, cfg, rng) + tracking.pick_words(items, profile, events, cfg, rng=rng)
     draft = content.claude_json(client, model, partner.system_prompt(profile, concepts), partner.SCENE_SCHEMA)
     try:
         scene, targets = partner.design_scene(draft, profile, concepts, pool, db.recent_roleplay_titles())
     except Exception as e:
         return _err(f"Couldn't design a scene: {e}", 502)
     sid = db.create_roleplay(scene, targets)
-    return {"session_id": sid,
+    db.add_roleplay_events(sid, None, [(t["item"], "target", "") for t in targets])
+    return {"session_id": sid, "warning": warning,
             "scene": {k: scene.get(k, "") for k in ("title", "setting", "intro", "user_role", "ai_role")},
             "grammar_targets": [{"label": t["label"], "meaning": t["meaning"]}
                                 for t in targets if t["kind"] == "grammar"]}
@@ -84,6 +90,7 @@ def partner_turn(sid: int):                   # sync: Claude writes, the validat
     mid = db.add_roleplay_message(sid, "partner", t["japanese"], t["reading"], t["english"],
                                   {"model": model, "drafts": t["drafts"], "rejected": t["rejected"],
                                    "salvaged": t["salvaged"]})
+    db.add_roleplay_events(sid, mid, [(w, "exposure", "") for w in tracking.words_in(t["japanese"], profile)])
     return _partner_view(db.get_roleplay_message(mid))
 
 
@@ -95,6 +102,14 @@ def _check(text: str, msgs: list, scene: dict) -> dict | None:
                              text, _last_partner_line(msgs), scene)
     except Exception:
         return None
+
+
+def _finished(m_id: int, session_id: int, attempts: list):
+    """Log a finished reply's words: use or error (tracking.learner_events)."""
+    msgs = db.roleplay_messages(session_id)
+    since = max((m["ts"] for m in msgs if m["role"] == "partner" and m["id"] < m_id), default=0)
+    hinted = {e["item_id"] for e in db.roleplay_events(session_id, ("hint",)) if e["ts"] >= since}
+    db.add_roleplay_events(session_id, m_id, tracking.learner_events(attempts, hinted, learner.readable()))
 
 
 @router.post("/sessions/{sid}/write")
@@ -115,6 +130,7 @@ def write(sid: int, body: dict = Body(...)):  # sync: the check asks Claude
             "hint": bool(body.get("hinted")), "state": state}
     mid = db.add_roleplay_message(sid, "learner", text, meta=meta)
     if state == "done":
+        _finished(mid, sid, meta["attempts"])
         return {"id": mid, "ok": True, "unchecked": result is None}
     return {"id": mid, "ok": False, "marks": writing.marks(text, result["errors"])}
 
@@ -142,6 +158,7 @@ def retry(mid: int, body: dict = Body(...)):  # sync: the check asks Claude
     meta["attempts"].append({"text": text, **result})
     meta.update(state="done", hint=meta.get("hint") or bool(body.get("hinted")))
     db.update_roleplay_message(mid, text, meta)
+    _finished(mid, m["session_id"], meta["attempts"])
     first = meta["attempts"][0]
     return {"fixed": not result["errors"], "unchecked": bool(result.get("unchecked")),
             "first": writing.answers(first["errors"], learner.show),
@@ -159,6 +176,7 @@ def reveal(mid: int):
     meta = m["meta"]
     meta.update(state="done", revealed=True)
     db.update_roleplay_message(mid, m["text"], meta)
+    _finished(mid, m["session_id"], meta["attempts"])
     first = meta["attempts"][0]
     return {"fixed": False, "first": writing.answers(first["errors"], learner.show), "errors": [],
             "corrected": learner.show(first["corrected"])}
@@ -184,7 +202,30 @@ def hint(sid: int, body: dict = Body(...)):    # sync: asks Claude
         return _err(f"No hint: {e}", 502)
     if h is None:
         return {"word": "", "pointer": "No hint this time: try saying it more simply."}
+    db.add_roleplay_events(sid, None, [(w, "hint", "") for w in tracking.words_in(h["word"], profile)])
     return {"word": learner.show(h["word"]), "pointer": h["pointer"]}
+
+
+@router.post("/messages/{mid}/lookup")
+def lookup(mid: int, body: dict = Body(...)):
+    """A tap on a word in a partner line. kind "reading": its furigana was
+    revealed (logged); kind "meaning": its English, from the card's meaning
+    (logged) or, for a word that isn't a known one (a name), the dictionary."""
+    m = db.get_roleplay_message(mid)
+    if not m or m["role"] != "partner":
+        return _err(f"no partner message {mid}", 404)
+    kind, item = body.get("kind"), body.get("item") or ""
+    if kind not in ("reading", "meaning"):
+        return _err("kind is reading or meaning", 400)
+    if item:
+        db.add_roleplay_events(m["session_id"], mid, [(item, kind, "")])
+    if kind == "reading":
+        return {"ok": True}
+    rec = next((w for w in learner.readable().snapshot["words"] if w["lemma"] == item), None) if item else None
+    if rec and rec.get("meaning"):
+        return {"meaning": rec["meaning"], "word": rec.get("text") or item.removeprefix("reading:")}
+    entry = dictionary.lookup(body.get("surface") or item)
+    return {"meaning": (entry or {}).get("meaning") or "(not in the dictionary)", "word": body.get("surface") or item}
 
 
 @router.post("/sessions/{sid}/end")
@@ -200,4 +241,5 @@ def end(sid: int):
             "marked": len(marked),
             "fixed_on_retry": sum(1 for m in marked if len(m["meta"]["attempts"]) > 1
                                   and not m["meta"]["attempts"][-1].get("errors")),
-            "hints": sum(1 for m in mine if m["meta"].get("hint"))}
+            "hints": sum(1 for m in mine if m["meta"].get("hint")),
+            "looked_up": len({e["item_id"] for e in db.roleplay_events(sid, ("reading", "meaning"))})}

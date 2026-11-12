@@ -559,3 +559,12 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .rp-was { color: var(--ink); font-weight: 400; margin-top: 6px; }
 #hint-btn:disabled { opacity: .4; cursor: not-allowed; }
 #chat-input:disabled { opacity: .6; }
+/* furigana hidden on known words until tapped (it keeps its space, so lines don't jump) */
+.rp-known rt { visibility: hidden; }
+.rp-all-furigana .rp-known rt { visibility: visible; }
+.msg.ai .tok.rp-known { border-bottom: 1px dotted var(--border); }
+.rp-howto { margin-top: 10px; font-size: .8rem; }
+.rp-gloss {
+  position: fixed; z-index: 60; max-width: 250px; padding: 8px 12px; border-radius: 10px;
+  background: var(--ink); color: #fff; font-size: .85rem; box-shadow: var(--shadow);
+}

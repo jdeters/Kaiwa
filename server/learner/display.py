@@ -100,16 +100,18 @@ def render(text: str, profile: Profile, reading: str | None = None, all_kanji: b
 _NON_WORDS = ("補助記号", "記号", "空白")
 
 
-def kaiwa_tokens(r: Rendered) -> list:
+def kaiwa_tokens(r: Rendered, tags: list | None = None) -> list:
     """The rendered sentence in jp.annotate()'s token format for the chat UI:
-    furigana only over kanji the learner knows, tappable words by what's shown."""
+    furigana only over kanji the learner knows, tappable words by what's shown.
+    tags: a dict per segment merged into its token (roleplay's known words)."""
     out = []
-    for seg in r.segments:
+    for n, seg in enumerate(r.segments):
         if seg.gap:
             out.append({"surface": seg.gap, "ruby": [{"t": seg.gap, "r": None}],
                         "reading": None, "pos": "空白", "word": False})
         ruby = (_ruby_segments(seg.text, seg.reading) if seg.kanji
                 else [{"t": seg.text, "r": None}])
         out.append({"surface": seg.text, "ruby": ruby, "reading": seg.reading, "pos": seg.pos,
-                    "word": seg.pos not in _NON_WORDS and bool(seg.text.strip())})
+                    "word": seg.pos not in _NON_WORDS and bool(seg.text.strip()),
+                    **(tags[n] if tags and n < len(tags) else {})})
     return out
