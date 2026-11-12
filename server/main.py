@@ -1,6 +1,7 @@
 """Kaiwa — speaking-fluency practice on Japanese you already know.
 
-The practice loop lives in server/fluency (see FLUENCY.md); this serves the
+The speaking loop lives in server/fluency (see FLUENCY.md), typed roleplay for
+reading and writing in server/roleplay (ROLEPLAY.md); this serves the
 page, settings, the learner profile, backups and text-to-speech.
 STT: faster-whisper + Silero VAD · TTS: VOICEVOX / AivisSpeech.
 """
@@ -18,6 +19,7 @@ from . import backup, db, llm, phone, stt, tts
 from .fluency import api as fluency_api
 from .learner import anki
 from .learner import service as learner
+from .roleplay import api as roleplay_api
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "web")
@@ -32,6 +34,7 @@ async def lifespan(_app):
 
 app = FastAPI(title="Kaiwa", lifespan=lifespan)
 app.include_router(fluency_api.router)
+app.include_router(roleplay_api.router)
 db.init()
 backup.start_scheduler()
 threading.Thread(target=stt.warm, daemon=True).start()  # load whisper before the first delivery
@@ -116,6 +119,12 @@ def learner_build():
         msg = ("Couldn't reach Anki — open Anki (with AnkiConnect installed) and try again."
                if "can't reach AnkiConnect" in str(e) else f"Anki error: {e}")
         return JSONResponse({"error": msg}, status_code=503)
+
+
+@app.get("/api/ime")
+def ime_table():
+    """Kana → kanji suggestions for typing, limited to kanji the learner has learned."""
+    return {"table": learner.ime_table()}
 
 
 @app.get("/api/setup/phone")

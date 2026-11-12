@@ -75,3 +75,14 @@ pause_min_ms: 250               # the common silent-pause threshold in the fluen
 
 # --- Audio --------------------------------------------------------------------
 calibration_clips_max: 20       # recordings kept for hand-checking; the rest are deleted after a session
+
+# --- Typed roleplay: reading and writing (ROLEPLAY.md) -------------------------
+# The partner's Japanese is read, not said at speed, so its known set is wider
+# than the fluency gate: any word whose Anki card has graduated to review
+# (interval ≥ 1 day), with no stability or recall-now threshold. Lapses and
+# leeches still exclude a word; textbook-only words still need a card.
+roleplay_word_min_interval_days: 1
+roleplay_word_min_retrievability: 0.0
+roleplay_partner_drafts: 3      # drafts per partner turn before the valid sentences are salvaged
+roleplay_pool_grammar: 2        # a scene chooses 2–3 targets from this many grammar points…
+roleplay_pool_words: 4          # …and this many words, the ones that fit one situation

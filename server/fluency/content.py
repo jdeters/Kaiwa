@@ -139,8 +139,13 @@ def system_prompt(profile: Profile, concepts: dict) -> str:
         "- \"reading\": the same Japanese entirely in hiragana (katakana words stay katakana, digits "
         "stay digits). \"english\": a natural translation.",
         "",
-        "GRAMMAR (nothing else — no て-form, plain forms, ～たい … unless listed):",
     ]
+    return "\n".join(lines) + "\n" + knowledge(profile, concepts)
+
+
+def knowledge(profile: Profile, concepts: dict) -> str:
+    """The learner's grammar and vocabulary, for any prompt that writes Japanese for them."""
+    lines = ["GRAMMAR (nothing else — no て-form, plain forms, ～たい … unless listed):"]
     for cid in sorted(profile.grammar):
         c = concepts.get(cid)
         if c:
@@ -256,12 +261,17 @@ def repair_request(check: Check) -> str:
 
 # ------------------------------------------------------------------ generation
 
-def claude_json(client, model: str, system: str, schema: dict, effort: str = "low"):
-    """draft(messages) -> dict, using Claude with the cached system prompt."""
+def claude_json(client, model: str, system: str, schema: dict, effort: str = "low", extra_system: str = ""):
+    """draft(messages) -> dict, using Claude with the cached system prompt.
+    extra_system: a second, uncached system block after it (a roleplay's scene)."""
+    blocks = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+    if extra_system:
+        blocks.append({"type": "text", "text": extra_system})
+
     def draft(messages: list) -> dict:
         resp = generate.create_message(
             client, model, max_tokens=4000,
-            system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+            system=blocks,
             messages=messages,
             output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}})
         text = next((b.text for b in resp.content if b.type == "text"), "{}")

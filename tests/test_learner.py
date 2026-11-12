@@ -4,7 +4,7 @@ Run: .venv/bin/python -m pytest tests/
 """
 import pytest
 
-from server.learner import display, grammar, morph, validator
+from server.learner import display, grammar, ime, morph, validator
 from server.learner.profile import Profile, entry_variants
 
 
@@ -314,3 +314,46 @@ def test_compound_pieces_are_not_evidence_for_themselves(mock_anki):
     assert words["四日"]["cards"] and words["土曜日"]["cards"]
     assert words["日"]["part"] and not words["日"]["cards"]       # 日 of 四日 isn't a reviewed word
     assert words["土曜"]["part"] and not words["土曜"]["cards"]
+
+
+# ------------------------------------------------------------- typing: kana → learned kanji
+
+def test_ime_offers_only_learned_kanji(profile):
+    # fixture kanji: 映画, 見る, 飲む — 食べる is a known word but not a known kanji spelling
+    t = ime.table(profile)
+    assert t["えいが"] == ["映画"]
+    assert t["のみ"] == ["飲み"] and t["のま"] == ["飲ま"] and t["のむ"] == ["飲む"]
+    assert t["み"] == ["見"]
+    assert "たべ" not in t and "たべる" not in t
+
+
+def test_ime_conjugation_stems():
+    snap = {"textbook": "jfbp-r4-kana", "lesson": 10, "grammar": [], "words": [], "phrases": [],
+            "kanji_words": {"食べる": "Core 2000", "高い": "Core 2000", "来る": "Core 2000",
+                            "何": "Core 2000", "私": "Core 2000"},
+            # the deck's readings, where UniDic's differ (何 なん, 私 わたくし)
+            "kanji_readings": {"何": "なに", "私": "わたし"}}
+    t = ime.table(Profile(snap))
+    assert t["たべ"] == ["食べ"]
+    assert t["たかく"] == ["高く"] and t["たかか"] == ["高か"]    # 高くない / 高かった
+    assert t["き"] == ["来"] and t["こ"] == ["来"]
+    assert "何" in t["なに"] and "何" in t["なん"]
+    assert t["わたし"] == ["私"]     # the whole word, not 私 for the し
+
+
+# ------------------------------------------------------------- production tracking
+
+def _obs(profile, text, **kw):
+    from server.learner import production
+    return {(o.kind, o.item): o.outcome for o in production.observe(text, profile, **kw)}
+
+
+def test_ime_single_kanji_by_attested_reading():
+    if not ime._kanjidic():
+        pytest.skip("KANJIDIC2 not downloaded (./setup.sh)")
+    snap = {"textbook": "jfbp-r4-kana", "lesson": 10, "grammar": [], "words": [], "phrases": [],
+            "kanji_words": {"来年": "Core 2000", "来る": "Core 2000"}}
+    t = ime.table(Profile(snap))
+    assert t["らいねん"] == ["来年"]
+    assert "来" in t["らい"]               # attested by 来年, so 来週 can be typed らい+しゅう
+    assert "来" not in t.get("たい", [])   # a rare reading of 来, not attested: left out

@@ -1,0 +1,283 @@
+"""The partner's side of a typed roleplay: the scene, and each validated turn.
+
+The scene is designed around a few known items the learner has a reason to
+write (a goal that creates the need: Yanagisawa & Webb 2021). Every partner
+line passes the same validation gate as the fluency content (each content word
+known, each grammar pattern known) before the learner sees it; a failing draft
+goes back with its problems, and if none passes, the sentences that do are kept.
+Word targets the learner hasn't written yet are kept out of the partner's
+lines, so they can't just be copied.
+"""
+import json
+import random
+import re
+
+from ..fluency import content
+from ..learner import morph, validator
+from ..learner.profile import Profile
+
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {"japanese": {"type": "string"}, "reading": {"type": "string"},
+                   "english": {"type": "string"}},
+    "required": ["japanese", "reading", "english"],
+    "additionalProperties": False,
+}
+
+OPENER = "(The scene begins. Say your first line.)"
+
+RULES = """You are a Japanese conversation partner for a beginner learner, in a typed chat. You play \
+a role in a short everyday scene. The learner reads your lines and types replies, so this is reading \
+and writing practice.
+
+The learner can only understand the vocabulary and grammar listed below. Every reply you write is \
+checked automatically; anything outside these lists is rejected and you will be asked to rewrite it.
+
+How to reply:
+- One to three short sentences.
+- Be a person, not an interviewer, but share only what someone in your role would, the way it works \
+in Japan:
+  - A friend or language-exchange partner shares freely (work, family, likes, plans; make it up and \
+keep it consistent). About half your turns end on a simple question, the rest on something about you \
+the learner can respond to.
+  - A coworker, neighbor, or someone just met: polite small talk, modest about yourself.
+  - Staff at work (shop clerk, receptionist, station staff): professional and focused on helping; \
+don't talk about your own life. いらっしゃいませ is only staff greeting customers.
+- At most one question per turn. Follow up on what the learner just said.
+- When the learner asks you something, answer properly, with a little detail.
+- Polite です／ます style.
+- Standard Japanese spelling with kanji where normal; the app adds furigana. No romaji, no English.
+- Write numbers with Arabic digits: 3時, 2,000円, 4人.
+- Use only words from the vocabulary list, the always-allowed words, numbers, and people's or \
+places' names. Conjugate only with the grammar listed. Say something simpler rather than reach beyond it.
+- If the learner makes a mistake, don't correct them; the app does that. Reply naturally.
+- "reading": the same Japanese entirely in hiragana (katakana words stay katakana, digits stay \
+digits), as a native speaker would read it. "english": a natural translation.
+"""
+
+
+def system_prompt(profile: Profile, concepts: dict) -> str:
+    """Learner-specific, scene-independent: identical across scenes, so it caches."""
+    return RULES + "\n" + content.knowledge(profile, concepts)
+
+
+# ------------------------------------------------------------------ the scene
+
+SCENE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"}, "setting": {"type": "string"}, "ai_role": {"type": "string"},
+        "user_role": {"type": "string"}, "goal": {"type": "string"}, "intro": {"type": "string"},
+        "key_words": {"type": "array", "items": {"type": "string"}},
+        "targets": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["title", "setting", "ai_role", "user_role", "goal", "intro", "key_words", "targets"],
+    "additionalProperties": False,
+}
+
+# Left alone, scene design gravitates to restaurants: each scene is offered a random few.
+SETTINGS = [
+    "a coworker's desk during a break at the office", "a train station ticket gate",
+    "a neighbor's doorstep in your apartment building", "a hobby class (cooking, pottery, guitar…)",
+    "a doctor's or dentist's reception desk", "a hotel front desk at check-in",
+    "a phone call with a friend making weekend plans", "a park on a sunny morning",
+    "a bookstore or library counter", "a gym or swimming pool reception",
+    "a friend's home, visiting for the first time", "a taxi ride", "a post office counter",
+    "a business meeting introducing yourself to a client", "a bus stop asking about routes",
+    "a supermarket checkout", "a clothing store fitting room", "a festival or event booth",
+    "an electronics store", "a language exchange meetup", "a school or university office",
+    "a hair salon", "a lost-and-found counter", "a museum or temple entrance",
+    "a garden helping a neighbor", "a car or bike rental shop", "a birthday party",
+    "text messages with a friend about last weekend",
+]
+
+MAX_TARGETS = 3
+
+
+def pick_pool(items: list, cfg: dict, rng: random.Random | None = None) -> list:
+    """A random pool of known items for a scene to choose from (due-word
+    selection from Anki is a later step: the plan's priority 2)."""
+    rng = rng or random.Random()
+    gram = [t for t in items if t["kind"] == "grammar"]
+    words = [t for t in items if t["kind"] == "word"]
+    return (rng.sample(gram, min(cfg["roleplay_pool_grammar"], len(gram)))
+            + rng.sample(words, min(cfg["roleplay_pool_words"], len(words))))
+
+
+def scene_request(pool: list, recent: list, rng: random.Random) -> str:
+    ideas = "\n".join(f"- {s}" for s in rng.sample(SETTINGS, 5))
+    avoid = ("\nThe learner's recent scenes; use a clearly different place and situation:\n"
+             + "\n".join(f"- {r}" for r in recent if r)) if any(recent) else ""
+    listed = "\n".join(f"- {t['item']}: {t['label']} ({t['meaning']})" for t in pool)
+    return f"""Instead of replying, design a short everyday typed roleplay for this learner. The \
+vocabulary and grammar above are everything they know.
+
+These are things the learner knows (id: what it is):
+{listed}
+
+Pick 2 or 3 of them (no more) that could all come up naturally in ONE plausible, simple everyday \
+situation (include a grammar item if one fits), and design that situation so the learner has a real \
+reason to write them: give the learner a clear goal, something they need to find out, arrange or tell. \
+About 10 minutes of short typed exchanges: one clear purpose, with room for small talk. The partner \
+starts.
+
+Word targets are for the learner to bring up, so keep them out of the setting and the partner's side: \
+with 土曜日 as a target, don't set the scene on a Saturday.
+
+The whole scene must be talkable with the vocabulary above: the place, the things and people \
+involved, and what each side wants. If the learner doesn't know the word for something central \
+(medicine, a ticket, a haircut), choose a different situation.
+
+Set it in one of these places (the one that fits the targets best), or somewhere equally different \
+from a restaurant or café:
+{ideas}
+{avoid}
+
+Return JSON:
+- title: short scene title in English
+- setting: one sentence, where and when
+- ai_role: who the partner plays and their relationship to the learner (friend, coworker, staff…)
+- user_role: who the learner plays
+- goal: what the learner needs to get across or find out (for the partner; may name the targets). \
+It must agree with the intro.
+- intro: 2–3 short sentences of ENGLISH, addressed to the learner as "you", setting the scene and \
+saying what they want to tell or ask. English only: never give the Japanese words.
+- key_words: the Japanese words (dictionary form, from the vocabulary above) for the place, things \
+and actions the scene is about, e.g. ["本屋", "本", "買う"]
+- targets: the ids you chose, exactly as listed"""
+
+
+def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: list = (),
+                 rng: random.Random | None = None, attempts: int = 3) -> tuple:
+    """draft(messages) -> dict (the LLM with the partner's system prompt and
+    SCENE_SCHEMA). A scene whose key words the learner doesn't know is sent back
+    for a redesign. Returns (scene, targets it uses)."""
+    rng = rng or random.Random()
+    messages = [{"role": "user", "content": scene_request(pool, list(recent), rng)}]
+    best = None
+    for _ in range(attempts):
+        scene = draft(messages)
+        unknown = [w for w in scene.get("key_words") or []
+                   if any(v.kind == "vocab" for v in validator.validate(w, profile, concepts).violations)]
+        if best is None or len(unknown) < len(best[1]):
+            best = (scene, unknown)
+        if not unknown:
+            break
+        messages += [{"role": "assistant", "content": json.dumps(scene, ensure_ascii=False)},
+                     {"role": "user", "content": "The learner doesn't know these key words: "
+                      + "、".join(unknown) + ". Design a different situation that doesn't need them, "
+                      "with the same JSON fields."}]
+    scene = dict(best[0])
+    scene.pop("key_words", None)
+    picked = set(scene.pop("targets", None) or ())
+    targets = [t for t in pool if t["item"] in picked][:MAX_TARGETS] or pool[:MAX_TARGETS]
+    return scene, targets
+
+
+def scene_prompt(scene: dict, targets: list, name: str = "") -> str:
+    """The second system block: this scene, and the targets to make room for."""
+    lines = [f"SCENE: {scene.get('title', '')}", f"Setting: {scene.get('setting', '')}",
+             f"Your role: {scene.get('ai_role', '')}", f"The learner's role: {scene.get('user_role', '')}",
+             f"Goal of the conversation: {scene.get('goal', '')}",
+             "Stay in the scene and move it toward the goal. Keep it consistent with what has already "
+             "been said, and don't ask what the learner already told you.",
+             "Greet as fits the scene's setting, and only in your first line."]
+    if name:
+        lines.append(f"The learner's name is {name}.")
+    if targets:
+        lines.append("PRACTICE TARGETS, things the learner knows and should get to write. Create natural "
+                     "chances for them, one at a time: a question whose natural answer uses one. Never "
+                     "mention that they are targets. Making sense comes first: skip a target rather "
+                     "than force it.")
+        for t in targets:
+            lines.append(f"- {t['kind']} {t['label']} ({t['meaning']})")
+        lines.append("WORD targets: never write the word yourself before the learner does (they would "
+                     "just copy it). Ask an open question that makes them reach for it.")
+    return "\n".join(lines)
+
+
+# ------------------------------------------------------------------ a turn
+
+def history(messages: list) -> list:
+    """Stored roleplay messages as a Claude conversation (must start with a user turn)."""
+    out = [{"role": "assistant" if m["role"] == "partner" else "user", "content": m["text"]}
+           for m in messages[-24:]]
+    if not out or out[0]["role"] != "user":
+        out.insert(0, {"role": "user", "content": OPENER})
+    return out
+
+
+def unsaid_targets(targets: list, learner_texts: list, profile: Profile) -> set:
+    """Word targets the learner hasn't written yet (the partner must not say them)."""
+    toks = [morph.tokenize(t) for t in learner_texts]
+    return {t["item"] for t in targets if t["kind"] == "word"
+            and not any(content.mentions(tk, t, profile) for tk in toks)}
+
+
+def _target_violations(text: str, profile: Profile, avoid: set) -> list:
+    if not avoid:
+        return []
+    toks = morph.tokenize(text)
+    said = {w: "".join(t.surface for t in toks[i:j]) for i, j, w in profile.word_spans(toks)}
+    return [f"[target] 「{said[w]}」 is for the learner to say: don't say it; ask so they do"
+            for w in avoid if w in said]
+
+
+def _repair(drafts: list) -> str:
+    lines = ["That reply was rejected because it uses language the learner hasn't learned."]
+    for d in drafts:
+        lines.append(f"\nDraft: {d['japanese']}")
+        lines += [f"- {v}" for v in d["violations"]]
+    lines.append("\nWrite a new reply that avoids every problem above. Replace unknown words with known "
+                 "ones or rephrase more simply. Same JSON.")
+    return "\n".join(lines)
+
+
+def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set = frozenset(),
+         max_drafts: int = 3) -> dict:
+    """One partner line. draft(messages) -> {japanese, reading, english} (the LLM
+    with the partner's system prompts). Returns {japanese, reading, english,
+    drafts, rejected, salvaged}."""
+    drafts = []
+    for _ in range(max_drafts):
+        extra = [{"role": "assistant", "content": json.dumps({k: drafts[-1][k] for k in REPLY_SCHEMA["required"]},
+                                                             ensure_ascii=False)},
+                 {"role": "user", "content": _repair(drafts)}] if drafts else []
+        d = draft(conversation + extra)
+        d = {"japanese": (d.get("japanese") or "").strip(), "reading": d.get("reading") or "",
+             "english": d.get("english") or ""}
+        r = validator.validate(d["japanese"], profile, concepts)
+        d["violations"] = [str(v) for v in r.violations] + _target_violations(d["japanese"], profile, avoid)
+        if not d["japanese"]:
+            d["violations"].append("empty reply")
+        drafts.append(d)
+        if not d["violations"]:
+            break
+    rejected = [{"japanese": d["japanese"], "violations": d["violations"]} for d in drafts if d["violations"]]
+    ok = [d for d in drafts if not d["violations"]]
+    # saying a target first is a nicety broken, not a reading problem: better than a salvage
+    only_targets = [d for d in drafts if d["japanese"] and all(v.startswith("[target]") for v in d["violations"])]
+    best = (ok or only_targets or [None])[0]
+    if best:
+        return {"japanese": best["japanese"], "reading": best["reading"], "english": best["english"],
+                "drafts": len(drafts), "rejected": rejected, "salvaged": False}
+    text = salvage(sorted(drafts, key=lambda d: len(d["violations"])), profile, concepts, avoid)
+    return {"japanese": text, "reading": "", "english": "", "drafts": len(drafts), "rejected": rejected,
+            "salvaged": True}
+
+
+def salvage(drafts: list, profile: Profile, concepts: dict, avoid: set = frozenset()) -> str:
+    """Valid sentences from the least-bad draft, plus a valid question from
+    another draft if it has none; そうですか。 if nothing passes."""
+    def ok_sentences(d):
+        parts = re.findall(r"[^。！？!?]+[。！？!?]?", d["japanese"])
+        return [p.strip() for p in parts if p.strip()
+                and validator.validate(p.strip(), profile, concepts).ok
+                and not _target_violations(p.strip(), profile, avoid)]
+    keep = ok_sentences(drafts[0]) if drafts else []
+    is_q = lambda s: s.endswith(("か。", "？", "?", "か")) and s.rstrip("。？?") != "そうですか"
+    if not any(is_q(s) for s in keep):
+        q = next((s for d in drafts[1:] for s in ok_sentences(d) if is_q(s) and s not in keep), None)
+        if q:
+            keep.append(q)
+    return "".join(keep) or "そうですか。"

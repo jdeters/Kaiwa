@@ -7,15 +7,16 @@ from datetime import date
 
 from ..fluency import config as fluency_config
 from ..fluency import eligibility
-from . import anki, display, grammar, morph, validator
+from . import anki, display, grammar, ime, morph, validator
 from . import profile as profile_store
 from .profile import SNAPSHOT_PATH, Profile
 
 NO_PROFILE = "No learner profile yet — with Anki open, run: .venv/bin/python -m server.learner build"
 
 _lock = threading.Lock()
-_cache = {"mtime": None, "profile": None, "concepts": None,
-          "eligible_key": None, "eligible": None, "eligible_report": None}
+_cache = {"mtime": None, "profile": None, "concepts": None, "ime": None,
+          "eligible_key": None, "eligible": None, "eligible_report": None,
+          "readable_key": None, "readable": None}
 
 
 def profile() -> Profile | None:
@@ -26,8 +27,24 @@ def profile() -> Profile | None:
         return None
     with _lock:
         if _cache["mtime"] != mtime:
-            _cache.update(mtime=mtime, profile=Profile.load(), concepts=grammar.load_concepts())
+            _cache.update(mtime=mtime, profile=Profile.load(), concepts=grammar.load_concepts(), ime=None)
         return _cache["profile"]
+
+
+def _cut(p: Profile, cfg: dict, which: str) -> tuple:
+    """The profile cut by the entry gate with `cfg`'s thresholds, cached per
+    snapshot, lesson choices and day. Returns (Profile, report)."""
+    lcfg = profile_store.load_config()
+    key = (_cache["mtime"], repr(lcfg.get("textbooks")), repr(lcfg.get("grammar_on")),
+           repr(lcfg.get("grammar_off")), date.today(), repr(sorted(cfg.items())))
+    with _lock:
+        if _cache[f"{which}_key"] != key:
+            snap, report = eligibility.eligible_snapshot(
+                p.snapshot, cfg, profile_store.config_lesson_dates(lcfg),
+                lambda lessons: grammar.known_concepts(lessons, lcfg.get("grammar_on") or (),
+                                                       lcfg.get("grammar_off") or ()))
+            _cache.update({f"{which}_key": key, which: Profile(snap), f"{which}_report": report})
+        return _cache[which], _cache[f"{which}_report"]
 
 
 def eligible() -> Profile | None:
@@ -42,17 +59,25 @@ def eligible() -> Profile | None:
     if not p.snapshot.get("evidence"):
         _cache["eligible_report"] = {"stale": True}
         return p
-    cfg = profile_store.load_config()
-    key = (_cache["mtime"], repr(cfg.get("textbooks")), repr(cfg.get("grammar_on")),
-           repr(cfg.get("grammar_off")), date.today())
-    with _lock:
-        if _cache["eligible_key"] != key:
-            snap, report = eligibility.eligible_snapshot(
-                p.snapshot, fluency_config.load(), profile_store.config_lesson_dates(cfg),
-                lambda lessons: grammar.known_concepts(lessons, cfg.get("grammar_on") or (),
-                                                       cfg.get("grammar_off") or ()))
-            _cache.update(eligible_key=key, eligible=Profile(snap), eligible_report=report)
-        return _cache["eligible"]
+    return _cut(p, fluency_config.load(), "eligible")[0]
+
+
+def readable() -> Profile | None:
+    """The known set for typed roleplay (reading and writing): words whose Anki
+    card has graduated to review, without the fluency gate's stability and
+    recall-now thresholds (`roleplay_word_*` in content/fluency.yaml). Reading
+    needs recognition, not the instant retrieval speaking does, so this is
+    wider than eligible(); grammar is the same 14-day rule."""
+    p = profile()
+    if p is None:
+        return None
+    if not p.snapshot.get("evidence"):
+        return p
+    cfg = fluency_config.load()
+    cfg = {**cfg, "word_min_interval_days": cfg["roleplay_word_min_interval_days"],
+           "word_min_stability_days": cfg["roleplay_word_min_interval_days"],
+           "word_min_retrievability": cfg["roleplay_word_min_retrievability"]}
+    return _cut(p, cfg, "readable")[0]
 
 
 def prepare_session() -> dict:
@@ -200,3 +225,13 @@ def show(text: str) -> str:
 
 def check(text: str) -> validator.Result:
     return validator.validate(text, eligible(), _cache["concepts"])
+
+
+def ime_table() -> dict:
+    """Kana → learned-kanji suggestions for typing (built once per profile)."""
+    p = profile()
+    if p is None:
+        return {}
+    if _cache["ime"] is None:
+        _cache["ime"] = ime.table(p)
+    return _cache["ime"]

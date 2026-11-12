@@ -19,6 +19,7 @@ function show(view) {
   $(`#view-${view}`).classList.remove("hidden");
   $$(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   if (view !== "fluency" && typeof fluLeave === "function") fluLeave();
+  if (view !== "chat" && typeof rpLeave === "function") rpLeave();
   if (view === "home") loadHome();
   if (view === "progress") loadProgress();
   if (view === "settings") loadSettings();

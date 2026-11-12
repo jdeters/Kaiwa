@@ -40,6 +40,12 @@
         <p>A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three
           listeners, each time with less time.</p></div>
       </div>
+      <div class="mode-card practice" id="card-roleplay">
+        <svg class="icon mode-icon"><use href="/static/icons.svg#pencil"/></svg>
+        <div><h3>Typed roleplay <small>reading &amp; writing</small></h3>
+        <p>A short scene with a goal. Read your partner's lines and write your replies yourself: mistakes are
+          marked for you to fix before the answer is shown.</p></div>
+      </div>
       <div id="home-stock" class="sub home-stock"></div>
       <div id="home-last"></div>
     </section>
@@ -58,6 +64,28 @@
       </header>
       <div id="flu-notice"></div>
       <div id="flu-body" class="flu-body"></div>
+    </section>
+
+    <!-- TYPED ROLEPLAY (roleplay.js) -->
+    <section id="view-chat" class="view hidden">
+      <header class="chat-head">
+        <button id="rp-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
+        <div class="chat-title"><h2 id="rp-title">Typed roleplay</h2><small id="rp-sub"></small></div>
+        <div class="chat-tools">
+          <label class="mini-toggle"><input type="checkbox" id="rp-furigana" checked><span>ふりがな</span></label>
+          <button id="rp-end" class="btn danger small">End</button>
+        </div>
+      </header>
+      <div id="messages"></div>
+      <div id="hints" class="hints hidden"></div>
+      <div id="kanji-bar" class="kanji-bar hidden" title="Kanji you've learned: Tab takes the first"></div>
+      <footer class="composer">
+        <button id="hint-btn" class="icon-btn big" disabled title="A hint comes after you've written something"><svg class="icon"><use href="/static/icons.svg#lightbulb"/></svg></button>
+        <button id="kana-btn" class="icon-btn big kana-btn" type="button">あ</button>
+        <input id="chat-input" type="text" placeholder="Type romaji → かな" autocomplete="off"
+               autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button id="send-btn" class="icon-btn big send" title="Send"><svg class="icon"><use href="/static/icons.svg#send-horizontal"/></svg></button>
+      </footer>
     </section>
 
     <!-- PROGRESS -->
@@ -168,7 +196,9 @@
 </div>
 
 <script src="/static/qrcode.js"></script>
+<script src="/static/wanakana.min.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/fluency.js"></script>
+<script src="/static/roleplay.js"></script>
 </body>
 </html>

@@ -1,0 +1,242 @@
+"""Typed roleplay tests (ROLEPLAY.md): the partner's validated lines, the
+mark-first correction, hints only after an attempt, and the turn flow.
+
+Run: .venv/bin/python -m pytest tests/
+"""
+import pytest
+from fastapi.responses import JSONResponse
+
+from server import db
+from server.fluency import config as fluency_config
+from server.fluency import content
+from server.learner import grammar
+from server.learner import service as learner
+from server.learner.profile import Profile
+from server.roleplay import api, partner, writing
+
+
+def _profile():
+    words = [{"lemma": l, "reading": r, "meaning": m, "tier": "familiar", "source": "test", "lesson": None,
+              "cards": [{"id": k}]}
+             for k, (l, r, m) in enumerate([("友達", "ともだち", "friend"), ("映画", "えいが", "movie"),
+                                            ("見る", "みる", "to see"), ("本", "ほん", "book"),
+                                            ("読む", "よむ", "to read"), ("昨日", "きのう", "yesterday"),
+                                            ("行く", "いく", "to go"), ("会う", "あう", "to meet"),
+                                            ("土曜", "どよう", "Saturday"), ("する", "する", "to do"),
+                                            ("良い", "よい", "good")])]
+    return Profile({"textbook": "jfbp-r4-kana", "lesson": 10, "phrases": [], "words": words,
+                    "grammar": sorted(grammar.concepts_through(grammar.load_textbook("jfbp-r4-kana"), 10))})
+
+
+P = _profile()
+CONCEPTS = grammar.load_concepts()
+W = lambda item: {"kind": "word", "item": item, "label": item, "meaning": ""}
+
+
+def _drafter(*outs):
+    """A fake LLM returning the given outputs in turn (then the last one forever)."""
+    calls = []
+
+    def draft(messages):
+        calls.append(list(messages))
+        return outs[min(len(calls) - 1, len(outs) - 1)]
+    return draft, calls
+
+
+# ---------------------------------------------------------------- the partner
+
+def test_partner_line_with_an_unknown_word_is_rewritten():
+    draft, calls = _drafter({"japanese": "昨日、雑誌を読みました。", "reading": "", "english": "x"},
+                            {"japanese": "昨日、本を読みました。", "reading": "", "english": "I read a book."})
+    t = partner.turn(draft, P, CONCEPTS, partner.history([]))
+    assert t["japanese"] == "昨日、本を読みました。" and t["drafts"] == 2 and not t["salvaged"]
+    assert "雑誌" in calls[1][-1]["content"]                      # the repair names the problem
+    assert calls[0][0] == {"role": "user", "content": partner.OPENER}
+
+
+def test_partner_never_says_a_word_target_first():
+    draft, _ = _drafter({"japanese": "映画を見ましたか。", "reading": "", "english": ""},
+                        {"japanese": "昨日、何をしましたか。", "reading": "", "english": ""})
+    avoid = partner.unsaid_targets([W("映画")], [], P)
+    assert partner.turn(draft, P, CONCEPTS, partner.history([]), avoid)["japanese"] == "昨日、何をしましたか。"
+    assert partner.unsaid_targets([W("映画")], ["映画を見ました。"], P) == set()   # once written, it's free
+
+
+def test_partner_salvages_the_valid_sentences_when_no_draft_passes():
+    draft, _ = _drafter({"japanese": "昨日、本を読みました。雑誌も読みました。", "reading": "", "english": ""})
+    t = partner.turn(draft, P, CONCEPTS, partner.history([]), max_drafts=2)
+    assert t["salvaged"] and t["japanese"] == "昨日、本を読みました。"
+
+
+def test_scene_with_unknown_key_words_is_redesigned():
+    bad = {"title": "Pharmacy", "setting": "", "ai_role": "", "user_role": "", "goal": "", "intro": "",
+           "key_words": ["薬"], "targets": ["映画"]}
+    good = {**bad, "title": "Weekend", "key_words": ["映画", "見る"], "targets": ["映画", "友達"]}
+    draft, calls = _drafter(bad, good)
+    scene, targets = partner.design_scene(draft, P, CONCEPTS, [W("映画"), W("友達"), W("本")])
+    assert scene["title"] == "Weekend" and [t["item"] for t in targets] == ["映画", "友達"]
+    assert "薬" in calls[1][-1]["content"] and "key_words" not in scene
+
+
+def test_history_maps_roles_and_starts_with_the_learner():
+    h = partner.history([{"role": "partner", "text": "こんにちは。"}, {"role": "learner", "text": "はい。"}])
+    assert [m["role"] for m in h] == ["user", "assistant", "user"]
+
+
+# ---------------------------------------------------------------- the learner's writing
+
+def test_marks_give_place_and_kind_but_not_the_answer():
+    errors = [{"wrong": "を", "right": "に", "category": "particle", "explanation": "e"},
+              {"wrong": "行きます", "right": "行きました", "category": "verb form", "explanation": "e"},
+              {"wrong": "ないもの", "right": "x", "category": "other", "explanation": "e"}]
+    m = writing.marks("昨日、映画館を行きます。", errors)
+    assert [(x["start"], x["end"], x["category"]) for x in m] == [(6, 7, "particle"), (7, 11, "verb form"),
+                                                                    (None, None, "other")]
+    assert all("right" not in x and "explanation" not in x for x in m)
+
+
+def test_repeated_fragments_mark_different_places():
+    errors = [{"wrong": "を", "right": "に", "category": "particle", "explanation": ""}] * 2
+    assert [x["start"] for x in writing.marks("本を友達を", errors)] == [1, 4]
+
+
+def test_check_keeps_three_real_errors_and_a_known_category():
+    draft, calls = _drafter({"errors": [{"wrong": "合い", "right": "会い", "category": "kanji", "explanation": "e"},
+                                        {"wrong": "は", "right": "は", "category": "particle", "explanation": "same"},
+                                        {"wrong": "a", "right": "b", "category": "nonsense", "explanation": ""},
+                                        {"wrong": "c", "right": "d", "category": "other", "explanation": ""},
+                                        {"wrong": "e", "right": "f", "category": "other", "explanation": ""}],
+                             "corrected": "友達に会いました。"})
+    r = writing.check(draft, "友達に合いました。", "昨日、何をしましたか。", {"ai_role": "friend"})
+    assert [e["wrong"] for e in r["errors"]] == ["合い", "a", "c"]          # a non-change is dropped
+    assert r["errors"][1]["category"] == "other"
+    assert "昨日、何をしましたか。" in calls[0][0]["content"]
+    assert writing.CATEGORIES["kanji"].startswith("kanji: same sound")
+
+
+def test_hint_needs_an_attempt_and_is_one_known_word():
+    assert not writing.has_attempt("") and not writing.has_attempt("um what")
+    assert writing.has_attempt("きのう")
+    draft, calls = _drafter({"word": "映画を見る", "pointer": "x"}, {"word": "雑誌", "pointer": "x"},
+                            {"word": "映画", "pointer": "what you watched"})
+    assert writing.hint(draft, P, CONCEPTS, "昨日", tries=3) == {"word": "映画", "pointer": "what you watched"}
+    assert len(calls) == 3                                     # a phrase, then an unknown word, were refused
+    draft, _ = _drafter({"word": "見ました。昨日", "pointer": ""})
+    assert writing.hint(draft, P, CONCEPTS, "昨日") is None
+
+
+# ---------------------------------------------------------------- the turn flow (mocked LLM)
+
+@pytest.fixture
+def flow(tmp_path, monkeypatch):
+    """The API with a temp database, a test profile and a scripted LLM:
+    script[schema name] = [outputs in order]."""
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "kaiwa.db"))
+    db.init()
+    monkeypatch.setattr(learner, "profile", lambda: P)
+    monkeypatch.setattr(learner, "readable", lambda: P)
+    monkeypatch.setitem(learner._cache, "concepts", CONCEPTS)
+    monkeypatch.setattr(learner, "tokens", lambda text, reading=None: [])
+    monkeypatch.setattr(learner, "show", lambda text: text)
+    monkeypatch.setattr(api, "_llm", lambda: (None, "test-model"))
+    monkeypatch.setattr(api, "_not_ready", lambda: None)
+    monkeypatch.setattr(partner, "pick_pool", lambda items, cfg, rng=None: [W("映画"), W("友達")])
+    names = {id(partner.SCENE_SCHEMA): "scene", id(partner.REPLY_SCHEMA): "reply",
+             id(writing.CHECK_SCHEMA): "check", id(writing.HINT_SCHEMA): "hint"}
+    script = {k: [] for k in names.values()}
+    seen = []
+
+    def claude_json(client, model, system, schema, effort="low", extra_system=""):
+        name = names[id(schema)]
+        seen.append((name, system, extra_system))
+        return lambda messages: script[name].pop(0)
+    monkeypatch.setattr(content, "claude_json", claude_json)
+    return script, seen
+
+
+SCENE = {"title": "Weekend plans", "setting": "A phone call.", "ai_role": "a friend", "user_role": "you",
+         "goal": "Tell them about the film.", "intro": "Tell your friend what you did.",
+         "key_words": ["映画"], "targets": ["映画"]}
+REPLY = lambda j: {"japanese": j, "reading": "", "english": "…"}
+CLEAN = {"errors": [], "corrected": ""}
+MARKED = {"errors": [{"wrong": "を", "right": "と", "category": "particle", "explanation": "with a friend: と"}],
+          "corrected": "友達と映画を見ました。"}
+
+
+def _ok(r):
+    assert not isinstance(r, JSONResponse), r.body
+    return r
+
+
+def test_a_marked_reply_is_repaired_before_the_answer_and_the_partner_waits(flow):
+    script, seen = flow
+    script["scene"] += [SCENE]
+    sid = _ok(api.start())["session_id"]
+    script["reply"] += [REPLY("昨日、何をしましたか。")]
+    _ok(api.partner_turn(sid))
+    assert "Weekend plans" in seen[-1][2]                          # the scene rides in the second block
+
+    script["check"] += [MARKED]
+    w = _ok(api.write(sid, {"text": "友達を映画を見ました。"}))
+    assert not w["ok"] and w["marks"][0]["category"] == "particle"
+    assert "と" not in str(w)                                       # no answer yet
+    assert isinstance(api.partner_turn(sid), JSONResponse)        # the partner waits for the repair
+
+    script["check"] += [CLEAN]
+    r = _ok(api.retry(w["id"], {"text": "友達と映画を見ました。"}))
+    assert r["fixed"] and r["first"][0]["right"] == "と"            # now the answer
+    m = db.get_roleplay_message(w["id"])
+    assert m["text"] == "友達と映画を見ました。" and len(m["meta"]["attempts"]) == 2
+    assert isinstance(api.retry(w["id"], {"text": "x"}), JSONResponse)   # only once
+
+    script["reply"] += [REPLY("いいですね。")]
+    _ok(api.partner_turn(sid))
+    convo = partner.history(db.roleplay_messages(sid))
+    assert convo[-2]["content"] == "友達と映画を見ました。"           # the partner reads the repaired line
+    assert _ok(api.end(sid)) == {"replies": 1, "clean_first_time": 0, "marked": 1, "fixed_on_retry": 1,
+                                 "hints": 0}
+
+
+def test_reveal_without_a_retry_and_a_clean_reply_goes_straight_on(flow):
+    script, _ = flow
+    script["scene"] += [SCENE]
+    sid = api.start()["session_id"]
+    script["reply"] += [REPLY("昨日、何をしましたか。"), REPLY("そうですか。")]
+    api.partner_turn(sid)
+    script["check"] += [MARKED]
+    w = api.write(sid, {"text": "友達を映画を見ました。"})
+    r = _ok(api.reveal(w["id"]))
+    assert r["first"][0]["right"] == "と" and r["corrected"] == "友達と映画を見ました。"
+    assert db.get_roleplay_message(w["id"])["meta"]["revealed"]
+    _ok(api.partner_turn(sid))
+    script["check"] += [CLEAN]
+    assert _ok(api.write(sid, {"text": "はい、そうです。"}))["ok"]
+
+
+def test_hint_before_writing_anything_is_refused(flow):
+    script, _ = flow
+    script["scene"] += [SCENE]
+    sid = api.start()["session_id"]
+    script["reply"] += [REPLY("昨日、何をしましたか。")]
+    api.partner_turn(sid)
+    assert isinstance(api.hint(sid, {"attempt": ""}), JSONResponse)
+    script["hint"] += [{"word": "映画", "pointer": "what you watched"}]
+    assert _ok(api.hint(sid, {"attempt": "きのう"}))["word"] == "映画"
+
+
+def test_an_unreachable_checker_lets_the_reply_through(flow, monkeypatch):
+    script, _ = flow
+    script["scene"] += [SCENE]
+    sid = api.start()["session_id"]
+    script["reply"] += [REPLY("昨日、何をしましたか。")]
+    api.partner_turn(sid)
+    r = _ok(api.write(sid, {"text": "映画を見ました。"}))             # script["check"] is empty: the call fails
+    assert r["ok"] and r["unchecked"]
+
+
+# ---------------------------------------------------------------- the known set
+
+def test_roleplay_reads_with_a_wider_known_set_than_speaking():
+    cfg = fluency_config.load()
+    assert cfg["roleplay_word_min_interval_days"] == 1 and cfg["roleplay_word_min_retrievability"] == 0.0
+    assert cfg["roleplay_word_min_interval_days"] < cfg["word_min_interval_days"]

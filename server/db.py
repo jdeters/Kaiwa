@@ -101,6 +101,24 @@ CREATE TABLE IF NOT EXISTS calibration (       -- hand-checked clips (Phase 3)
     marked TEXT NOT NULL,
     ts REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS roleplay_sessions (  -- typed roleplay: reading and writing (ROLEPLAY.md)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scene TEXT NOT NULL,           -- JSON: title, setting, roles, goal, intro
+    targets TEXT NOT NULL,         -- JSON: the items the scene was built around
+    started_at REAL NOT NULL,
+    ended_at REAL
+);
+CREATE TABLE IF NOT EXISTS roleplay_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    role TEXT NOT NULL,            -- partner | learner
+    text TEXT NOT NULL,            -- partner: the validated line; learner: the final version sent on
+    reading TEXT,                  -- partner: the model's hiragana reading (fixes UniDic's furigana)
+    english TEXT,                  -- partner: shown only when asked
+    meta TEXT,                     -- JSON. learner: attempts [{text, errors, corrected}], hint, revealed
+    ts REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS roleplay_messages_session ON roleplay_messages(session_id);
 CREATE TABLE IF NOT EXISTS generation_log (    -- every generation attempt's outcome
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -387,6 +405,63 @@ def feedback_rows() -> list:
 def kept_clips() -> int:
     with _conn() as c:
         return c.execute("SELECT COUNT(*) FROM deliveries WHERE clip_path IS NOT NULL").fetchone()[0]
+
+
+# ------------------------------------------------------------------ typed roleplay
+
+def create_roleplay(scene: dict, targets: list) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO roleplay_sessions (scene, targets, started_at) VALUES (?,?,?)",
+                        (_json(scene), _json(targets), time.time()))
+        return cur.lastrowid
+
+
+def get_roleplay(sid: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM roleplay_sessions WHERE id=?", (sid,)).fetchone()
+    return {**dict(r), "scene": json.loads(r["scene"]), "targets": json.loads(r["targets"])} if r else None
+
+
+def end_roleplay(sid: int):
+    with _conn() as c:
+        c.execute("UPDATE roleplay_sessions SET ended_at=? WHERE id=? AND ended_at IS NULL", (time.time(), sid))
+
+
+def recent_roleplay_titles(limit: int = 6) -> list:
+    with _conn() as c:
+        return [json.loads(r["scene"]).get("title", "") for r in
+                c.execute("SELECT scene FROM roleplay_sessions ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def add_roleplay_message(session_id: int, role: str, text: str, reading: str = "", english: str = "",
+                         meta: dict | None = None) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO roleplay_messages (session_id, role, text, reading, english, meta, ts)"
+                        " VALUES (?,?,?,?,?,?,?)",
+                        (session_id, role, text, reading, english, _json(meta or {}), time.time()))
+        return cur.lastrowid
+
+
+def _rp_message(r) -> dict:
+    return {**dict(r), "meta": json.loads(r["meta"] or "{}")}
+
+
+def get_roleplay_message(mid: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM roleplay_messages WHERE id=?", (mid,)).fetchone()
+    return _rp_message(r) if r else None
+
+
+def roleplay_messages(session_id: int) -> list:
+    """Oldest first."""
+    with _conn() as c:
+        return [_rp_message(r) for r in
+                c.execute("SELECT * FROM roleplay_messages WHERE session_id=? ORDER BY id", (session_id,))]
+
+
+def update_roleplay_message(mid: int, text: str, meta: dict):
+    with _conn() as c:
+        c.execute("UPDATE roleplay_messages SET text=?, meta=? WHERE id=?", (text, _json(meta), mid))
 
 
 # ------------------------------------------------------------------ generation health

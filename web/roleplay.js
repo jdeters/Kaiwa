@@ -1,0 +1,282 @@
+/* Kaiwa — typed roleplay: reading and writing (ROLEPLAY.md).
+   Your writing comes first: a reply with mistakes comes back marked (where and
+   what kind) for you to fix; the answer appears only after your retry, or when
+   you ask for it. A hint needs something you've written, and is one word. */
+"use strict";
+
+const rp = { sid: null, busy: false, repair: null, hinted: false, kana: true, audio: null, ended: false };
+const RP_JA = /[぀-ヿ㐀-鿿]/;
+
+$("#card-roleplay").addEventListener("click", rpStart);
+$("#rp-back").addEventListener("click", () => show("home"));
+$("#rp-furigana").addEventListener("change", e => $("#messages").classList.toggle("no-furigana", !e.target.checked));
+$("#rp-end").addEventListener("click", rpEnd);
+
+function rpLeave() { if (rp.audio) { rp.audio.pause(); rp.audio = null; } }
+
+const rpScroll = () => { const m = $("#messages"); m.scrollTop = m.scrollHeight; };
+function rpMsg(role) {
+  const div = document.createElement("div");
+  div.className = `msg ${role}`;
+  div.innerHTML = `<div class="who">${role === "ai" ? "相手 Partner" : "You"}</div><div class="bubble"></div>`;
+  $("#messages").appendChild(div);
+  rpScroll();
+  return div;
+}
+function rpComposer(on) {
+  rp.busy = !on;
+  $("#chat-input").disabled = !on || rp.ended;
+  $("#send-btn").disabled = !on || rp.ended;
+  rpHintState();
+  if (on && !rp.ended) $("#chat-input").focus();
+}
+
+async function rpStart() {
+  if (rp.sid && !rp.ended) { show("chat"); return; }   // pick up the open scene
+  Object.assign(rp, { sid: null, repair: null, hinted: false, ended: false });
+  show("chat");
+  rpSetKana(state.settings.romaji_input !== false);
+  rpLoadIme();
+  $("#rp-furigana").checked = state.settings.furigana !== false;
+  $("#messages").classList.toggle("no-furigana", !$("#rp-furigana").checked);
+  $("#rp-title").textContent = "Typed roleplay";
+  $("#rp-sub").textContent = "";
+  $("#hints").classList.add("hidden");
+  $("#messages").innerHTML = `<div class="scene-card loading">${icon("loader", "spin")} Designing a scene around what you know…</div>`;
+  rpComposer(false);
+  const r = await fetch("/api/roleplay/sessions", { method: "POST" });
+  const v = await r.json().catch(() => ({}));
+  if (!r.ok) { $("#messages").innerHTML = `<div class="scene-card">⚠️ ${esc(v.error || "Couldn't start")}</div>`; return; }
+  rp.sid = v.session_id;
+  const s = v.scene;
+  $("#rp-title").textContent = s.title;
+  $("#rp-sub").textContent = s.setting;
+  const grammar = (v.grammar_targets || []).map(g => `<div class="g-target"><b>${esc(g.label)}</b>: ${esc(g.meaning)}</div>`).join("");
+  $("#messages").innerHTML = `<div class="scene-card">
+    <div class="scene-head">${icon("target")} ${esc(s.title)}</div>
+    <p>${esc(s.intro)}</p>
+    <div class="scene-roles"><span><b>You:</b> ${esc(s.user_role)}</span><span><b>Them:</b> ${esc(s.ai_role)}</span></div>
+    ${grammar ? `<div class="scene-grammar"><div class="scene-sub">${icon("target")} Grammar to use</div>${grammar}</div>` : ""}
+  </div>`;
+  rpPartner();
+}
+
+async function rpPartner() {
+  rpComposer(false);
+  const div = rpMsg("ai"), bubble = $(".bubble", div);
+  bubble.innerHTML = `<span class="typing"><span></span><span></span><span></span></span>`;
+  const r = await fetch(`/api/roleplay/sessions/${rp.sid}/partner`, { method: "POST" });
+  const m = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    bubble.innerHTML = `⚠️ ${esc(m.error || "No reply")} <button class="btn small">Try again</button>`;
+    $("button", bubble).addEventListener("click", () => { div.remove(); rpPartner(); });
+    return;
+  }
+  bubble.innerHTML = renderTokens(m.tokens) + `<div class="trans-line hidden">${esc(m.english || "(no translation)")}</div>`;
+  const acts = document.createElement("div");
+  acts.className = "msg-actions";
+  acts.innerHTML = `<button>${icon("volume-2")} Play</button><button>${icon("turtle")} Slow</button>` +
+                   `<button>${icon("languages")} English</button>`;
+  const [play, slow, en] = $$("button", acts);
+  play.addEventListener("click", () => rpSay(m.speak, 1.0));
+  slow.addEventListener("click", () => rpSay(m.speak, 0.7));
+  en.addEventListener("click", () => { $(".trans-line", bubble).classList.toggle("hidden"); rpScroll(); });
+  div.appendChild(acts);
+  rpScroll();
+  rpComposer(true);
+}
+
+function rpSay(text, speed) {
+  rpLeave();
+  const v = encodeURIComponent(state.settings.voice || "");
+  rp.audio = new Audio(`/api/tts?text=${encodeURIComponent(text)}&speed=${speed}&voice=${v}`);
+  rp.audio.play().catch(() => {});
+}
+
+/* the learner's text with marked stretches underlined, each labelled with its kind */
+function rpMarked(text, marks) {
+  const placed = marks.filter(m => m.start != null).sort((a, b) => a.start - b.start);
+  let out = "", pos = 0;
+  for (const m of placed) {
+    out += esc(text.slice(pos, m.start)) +
+      `<span class="rp-mark" title="${esc(m.label)}">${esc(text.slice(m.start, m.end))}</span>`;
+    pos = m.end;
+  }
+  return out + esc(text.slice(pos));
+}
+const rpKinds = marks => marks.map(m => `<li>${m.start == null ? "Somewhere: " : ""}<b>${esc(m.label)}</b></li>`).join("");
+
+function rpAnswers(list) {
+  return list.map(e => `<div class="fixline">${icon("pencil")} <span class="wrong">${esc(e.wrong)}</span> → ` +
+    `<span class="right">${esc(e.right)}</span> <small class="sub">${esc(e.label)}</small>` +
+    `<br><span class="why">${esc(e.explanation || "")}</span></div>`).join("");
+}
+
+async function rpSubmit() {
+  if (rp.busy || rp.ended || !rp.sid) return;
+  const inp = $("#chat-input");
+  let text = inp.value.trim();
+  if (rp.kana) text = wanakana.toKana(text);   // finish a trailing "n" → ん
+  if (!text) return;
+  inp.value = "";
+  rpUpdateKanjiBar();
+  $("#hints").classList.add("hidden");
+  rpComposer(false);
+  if (rp.repair) return rpRetry(text);
+
+  const div = rpMsg("user"), bubble = $(".bubble", div);
+  bubble.textContent = text;
+  const note = document.createElement("div");
+  note.className = "correction";
+  note.innerHTML = `${icon("loader", "spin")} checking…`;
+  div.appendChild(note);
+  rpScroll();
+  const r = await api.post(`/api/roleplay/sessions/${rp.sid}/write`, { text, hinted: rp.hinted }).catch(() => ({ error: "offline" }));
+  rp.hinted = false;
+  if (r.error) { note.className = "correction fix"; note.textContent = "⚠️ " + r.error; rpComposer(true); return; }
+  if (r.ok) {
+    note.className = "correction good";
+    note.innerHTML = r.unchecked ? `${icon("info")} Couldn't be checked this time.` : `${icon("check")} No mistakes found.`;
+    return rpPartner();
+  }
+  // marked: where and what kind, no answer yet; your text goes back in the box to fix
+  bubble.innerHTML = rpMarked(text, r.marks);
+  note.className = "correction fix";
+  note.innerHTML = `Something to fix (${r.marks.length}):<ul class="rp-kinds">${rpKinds(r.marks)}</ul>` +
+    `<div class="rp-repair-btns"><span class="sub">Fix it in the box and send.</span> <button class="btn small">Show me the answer</button></div>`;
+  $("button", note).addEventListener("click", rpReveal);
+  rp.repair = { id: r.id, div, note };
+  inp.value = text;
+  inp.placeholder = "Fix the marked parts and send";
+  rpComposer(true);
+}
+
+async function rpRetry(text) {
+  const { id, div, note } = rp.repair;
+  $(".bubble", div).textContent = text;
+  note.innerHTML = `${icon("loader", "spin")} checking your fix…`;
+  const r = await api.post(`/api/roleplay/messages/${id}/retry`, { text, hinted: rp.hinted }).catch(() => ({ error: "offline" }));
+  rp.hinted = false;
+  if (r.error) { note.textContent = "⚠️ " + r.error; rp.repair = null; return rpPartner(); }
+  if (r.marks && r.marks.length) $(".bubble", div).innerHTML = rpMarked(text, r.marks);
+  note.className = `correction ${r.fixed ? "good" : "fix"}`;
+  note.innerHTML = r.fixed
+    ? `${icon("check")} Fixed.<div class="rp-was">${rpAnswers(r.first)}</div>`
+    : `Still to fix:${rpAnswers(r.errors)}` + (r.corrected ? `<div class="rp-corrected">${esc(r.corrected)}</div>` : "");
+  rpAfterRepair();
+}
+
+async function rpReveal() {
+  if (!rp.repair) return;
+  const { id, note } = rp.repair;
+  rpComposer(false);
+  const r = await api.post(`/api/roleplay/messages/${id}/reveal`).catch(() => ({ error: "offline" }));
+  if (r.error) { note.textContent = "⚠️ " + r.error; return rpComposer(true); }
+  note.innerHTML = rpAnswers(r.first) + (r.corrected ? `<div class="rp-corrected">${esc(r.corrected)}</div>` : "");
+  rpAfterRepair();
+}
+
+function rpAfterRepair() {
+  rp.repair = null;
+  $("#chat-input").value = "";
+  $("#chat-input").placeholder = rp.kana ? "Type romaji → かな" : "Type in Japanese";
+  rpScroll();
+  rpPartner();
+}
+
+/* hints: only after an attempt, and one word */
+function rpHintState() {
+  const has = RP_JA.test(rp.kana ? wanakana.toKana($("#chat-input").value) : $("#chat-input").value);
+  $("#hint-btn").disabled = rp.busy || rp.ended || !has;
+}
+$("#hint-btn").addEventListener("click", async () => {
+  const inp = $("#chat-input");
+  const attempt = rp.kana ? wanakana.toKana(inp.value) : inp.value;
+  const h = $("#hints");
+  h.classList.remove("hidden");
+  h.innerHTML = `<div class="hint-card">${icon("lightbulb")} thinking…</div>`;
+  const r = await api.post(`/api/roleplay/sessions/${rp.sid}/hint`, { attempt }).catch(() => ({ error: "offline" }));
+  rp.hinted = rp.hinted || !!r.word;
+  h.innerHTML = `<div class="hint-card">${icon("lightbulb")} ${r.error ? esc(r.error)
+    : `${r.word ? `<b>${esc(r.word)}</b> · ` : ""}${esc(r.pointer || "")}`}</div>` +
+    `<button class="hint-close" title="Close">${icon("x")}</button>`;
+  $(".hint-close", h).addEventListener("click", () => h.classList.add("hidden"));
+  inp.focus();
+});
+
+async function rpEnd() {
+  if (!rp.sid || rp.ended) return show("home");
+  rp.ended = true;
+  rpComposer(false);
+  const r = await api.post(`/api/roleplay/sessions/${rp.sid}/end`).catch(() => ({}));
+  const div = document.createElement("div");
+  div.className = "scene-card";
+  div.innerHTML = `<div class="scene-head">${icon("clipboard-list")} Scene over</div>` +
+    `<p>${r.replies || 0} replies written · ${r.clean_first_time || 0} with nothing to fix · ` +
+    `${r.fixed_on_retry || 0} of ${r.marked || 0} marked ones fixed by you · ${r.hints || 0} with a hint</p>` +
+    `<div class="rp-repair-btns"><button class="btn small primary">New scene</button></div>`;
+  $("button", div).addEventListener("click", rpStart);
+  $("#messages").appendChild(div);
+  rpScroll();
+}
+
+/* composer: romaji → kana (WanaKana), learned-kanji suggestions */
+$("#send-btn").addEventListener("click", rpSubmit);
+$("#chat-input").addEventListener("keydown", e => {
+  if (e.key === "Tab" && rpCands.length) { e.preventDefault(); rpAcceptKanji(rpCands[0]); return; }
+  if (e.key === "Enter" && !e.isComposing) rpSubmit();
+});
+function rpSetKana(on) {
+  const inp = $("#chat-input"), btn = $("#kana-btn");
+  if (on && !rp.kanaBound) { wanakana.bind(inp, { IMEMode: true }); rp.kanaBound = true; }
+  if (!on && rp.kanaBound) { wanakana.unbind(inp); rp.kanaBound = false; }
+  rp.kana = on;
+  btn.textContent = on ? "あ" : "A";
+  btn.classList.toggle("on", on);
+  btn.title = on ? "Typing romaji → kana (click to use your own Japanese keyboard)" : "Your own keyboard (click for romaji → kana)";
+  inp.placeholder = on ? "Type romaji → かな   nn = ん · - = ー · CAPS = カタカナ" : "Type in Japanese";
+}
+$("#kana-btn").addEventListener("click", () => {
+  rpSetKana(!rp.kana);
+  api.post("/api/settings", { romaji_input: rp.kana });
+  state.settings.romaji_input = rp.kana;
+  rpUpdateKanjiBar();
+  $("#chat-input").focus();
+});
+
+/* kana → kanji: only kanji you've learned, so choosing the right one is recall
+   practice (the check marks a wrong one as "kanji: same sound, different word") */
+let rpIme = {}, rpImeMax = 0, rpCands = [];
+async function rpLoadIme() {
+  const r = await api.get("/api/ime").catch(() => null);
+  rpIme = (r && r.table) || {};
+  rpImeMax = Math.max(0, ...Object.keys(rpIme).map(k => k.length));
+}
+function rpUpdateKanjiBar() {
+  const inp = $("#chat-input"), bar = $("#kanji-bar");
+  rpCands = [];
+  if (rp.kana) {
+    const run = (inp.value.slice(0, inp.selectionStart).match(/[ぁ-ゖー]+$/) || [""])[0];
+    for (let n = Math.min(run.length, rpImeMax); n >= 1; n--) {
+      const kana = run.slice(-n);
+      (rpIme[kana] || []).forEach(kanji => rpCands.push({ kana, kanji }));
+    }
+  }
+  rpCands = rpCands.slice(0, 8);
+  bar.classList.toggle("hidden", !rpCands.length);
+  bar.innerHTML = rpCands.map((c, i) => `<button type="button" data-i="${i}">${esc(c.kanji)}<small>${esc(c.kana)}</small></button>`).join("");
+}
+function rpAcceptKanji(c) {
+  const inp = $("#chat-input"), pos = inp.selectionStart, start = pos - c.kana.length;
+  inp.value = inp.value.slice(0, start) + c.kanji + inp.value.slice(pos);
+  inp.setSelectionRange(start + c.kanji.length, start + c.kanji.length);
+  inp.focus();
+  rpUpdateKanjiBar();
+}
+$("#kanji-bar").addEventListener("mousedown", e => e.preventDefault());
+$("#kanji-bar").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (b) rpAcceptKanji(rpCands[+b.dataset.i]);
+});
+["input", "click", "keyup"].forEach(ev =>
+  $("#chat-input").addEventListener(ev, () => setTimeout(() => { rpUpdateKanjiBar(); rpHintState(); })));
