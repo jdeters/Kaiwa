@@ -62,7 +62,10 @@ possible; the original if there are no errors.
 Rules:
 - Writing a word in kana instead of kanji (or the reverse) is NEVER an error.
 - Work out what the student meant from the partner's line; correct toward that meaning, with the \
-simplest fix.
+simplest fix. A reply that doesn't answer the partner, or changes the subject, is not an error: \
+check it as written all the same.
+- Check every kanji word against what the sentence itself means, whatever the conversation: \
+友達に合いました is a "kanji" error (会い) even in a reply that doesn't fit.
 - A word that isn't Japanese (a made-up word, English in katakana that Japanese doesn't use) is an \
 error (word choice).
 - If the message is English or not Japanese, return no errors."""
