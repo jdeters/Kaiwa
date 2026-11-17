@@ -635,7 +635,7 @@ def test_without_feedback_the_deliveries_run_straight_through():
     assert SS.advance(s, "complete").phase == "deliver"
 
 
-@pytest.mark.parametrize("phase", SS.PHASES)
+@pytest.mark.parametrize("phase", ("warmup", "plan", "deliver", "feedback"))
 def test_abort_from_any_phase(phase):
     s = SS.start(SS.PHASES, 3)
     while s.phase != phase:
@@ -768,7 +768,8 @@ def test_refill_stocks_passages_and_sentences(env):
     done = SV.refill(None, "m")
     assert done["passages"] == CFG["passages_in_stock"] and done["sentences"] > 0 and "error" not in done
     assert SV.stock_status()["passages"] == CFG["passages_in_stock"] and SV.stock_status()["warning"] is None
-    assert db.generation_stats("passage")["generations"] == CFG["passages_in_stock"]
+    assert db.generation_stats("passage")["generations"] == CFG["passages_in_stock"] + CFG["probe_passages_in_stock"]
+    assert len(db.unused_passages("probe")) == CFG["probe_passages_in_stock"]     # kept apart for progress checks
 
 
 def test_refill_reports_an_llm_error_and_keeps_what_is_there(env):
@@ -1009,3 +1010,98 @@ def test_a_refill_that_keeps_failing_stops(env, monkeypatch):
     monkeypatch.setattr(SV.content, "generate_passage", lambda *a, **k: None)
     done = SV.refill(None, "m")
     assert done["passages"] == 0                                  # gave up instead of looping
+
+
+
+# ---------------------------------------------------------------- progress checks, baseline, calibration
+
+def test_a_progress_check_is_one_untimed_telling_then_the_english_baseline_once():
+    s = SS.start(("plan", "deliver", "baseline"), 1)
+    seen = []
+    while not s.finished:
+        seen.append(s.phase)
+        s = SS.advance(s, "complete")
+    assert seen == ["plan", "deliver", "baseline"]
+    assert SS.delivery_limit(s, None, CFG) is None
+    assert "baseline" not in SS.start(SS.PHASES, 3).available        # never in daily practice
+
+
+def test_progress_comes_only_from_checks_on_unseen_stories(env, monkeypatch):
+    SV.refill(None, "m")
+    assert SV.probe_status()["due"] and not SV.probe_status()["baseline_done"]
+    daily = SV.new_session()["session_id"]                         # practice: not a progress point
+    SV.act(daily, "complete"), SV.act(daily, "complete")
+    SV.delivery(daily, _wav(5))
+    SV.act(daily, "abort")
+    v = SV.new_session("probe")
+    sid = v["session_id"]
+    assert v["kind"] == "probe" and v["state"]["available"] == ["plan", "deliver", "baseline"]
+    assert v["delivery_limit"] is None and v["state"]["deliveries"] == 1
+    probe_title = v["plan"]["passage"]["title"]
+    assert db.get_passage(db.get_session(sid)["passage_id"])["kind"] == "probe"   # from the unseen stock
+    SV.act(sid, "complete")                                        # planned
+    r = SV.delivery(sid, _wav(5))
+    assert r["limit_s"] is None
+    v = SV.act(sid, "complete")
+    assert v["state"]["phase"] == "baseline"
+    r = SV.delivery(sid, _wav(5))
+    assert r["baseline"] and r["metrics"]["language"] == "en" and r["metrics"]["pause_count"] == 1
+    v = SV.act(sid, "complete")
+    assert v["state"]["phase"] == "done"
+    pr = SV.progress()
+    assert len(pr["probes"]) == 1 and pr["probes"][0]["title"] == probe_title
+    assert pr["baseline"]["pauses_per_min"] is not None and pr["baseline"]["run_s"] == 1.4
+    st = SV.probe_status()
+    assert not st["due"] and st["baseline_done"] and st["count"] == 1
+    v = SV.new_session("probe")                                    # the next one: no baseline again
+    assert "baseline" not in v["state"]["available"]
+    monkeypatch.setattr(SV.time, "time", lambda: st["due_at"] + 1)
+    assert SV.probe_status()["due"]                                # due again after 14 days
+
+
+def test_no_unseen_story_means_no_check(env):
+    v = SV.new_session("probe")
+    assert v["state"]["phase"] == "done" and "unseen story" in v["state"]["degraded"][0]["detail"]
+
+
+def _clip_session(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(SV, "CLIPS", str(tmp_path / "clips"))
+    monkeypatch.setattr(SV, "ROOT", str(tmp_path))
+    db.set_settings({"keep_calibration_clips": True})
+    SV.refill(None, "m")
+    sid = SV.new_session()["session_id"]
+    SV.act(sid, "complete"), SV.act(sid, "complete")
+    SV.delivery(sid, _wav(6))
+    return db.clip_deliveries()[0]["id"]
+
+
+def test_a_kept_clip_can_be_hand_checked(env, tmp_path, monkeypatch):
+    did = _clip_session(env, tmp_path, monkeypatch)
+    clips = SV.calibration_clips()
+    assert [(c["delivery_id"], c["checked"], c["pauses"]) for c in clips] == [(did, False, 1)]
+    c = SV.calibration_clip(did)
+    assert c["duration"] == 6.0 and len(c["envelope"]) == 300 and c["step_ms"] == 20
+    assert c["pauses"] == [{"start": 2.0, "end": 2.6, "ms": 600, "location": "mid", "before": "昨日、友達と"}]   # the words leading up to it
+    assert SV.calibration_audio(did)[:4] == b"RIFF"
+    with pytest.raises(ValueError):
+        SV.save_calibration(did, {"pauses": [], "missed": []})     # one mark per detected pause
+    r = SV.save_calibration(did, {"pauses": [{"real": True, "location": "boundary"}], "missed": [{"at": 4.5}]})
+    assert r["clips"] == 1 and r["precision"] == 1.0 and r["recall"] == 0.5 and r["location_agreement"] == 0.0
+    assert not r["pauses_trusted"]                                 # one clip is not enough
+    assert SV.calibration_clips()[0]["checked"] and SV.calibration_clip(did)["saved"]["missed"] == [{"at": 4.5}]
+
+
+def test_calibration_report_scores_agreement():
+    cfg = {**CFG, "calibration_clips_target": 2, "calibration_trust": 0.8, "calibration_match_ms": 150}
+    det = [{"start": 1.0, "end": 1.5, "location": "mid"}, {"start": 3.0, "end": 3.4, "location": "boundary"}]
+    rows = [{"delivery_id": 1, "detected": det, "marked": {"pauses": [{"real": True, "location": "mid"},
+                                                                      {"real": True, "location": "boundary"}],
+                                                           "missed": [{"at": 1.6}]}},     # within 150 ms: not missed
+            {"delivery_id": 2, "detected": det, "marked": {"pauses": [{"real": True, "location": "mid"},
+                                                                      {"real": False, "location": "boundary"}],
+                                                           "missed": []}}]
+    import unittest.mock as mock
+    with mock.patch.object(SV.db, "calibrations", lambda: rows):
+        r = SV.calibration_report(cfg)
+    assert (r["precision"], r["recall"], r["location_agreement"]) == (0.75, 1.0, 1.0)
+    assert not r["pauses_trusted"] and r["location_trusted"]       # precision 0.75 < 0.8

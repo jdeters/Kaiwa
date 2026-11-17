@@ -7,6 +7,7 @@ stock. Everything a session scores comes from audio timing (metrics.py).
 """
 import os
 import threading
+import time
 from datetime import datetime, timezone
 
 from .. import db, stt, tts
@@ -50,8 +51,8 @@ def _story_profile():
     return learner.readable() or learner.eligible()
 
 
-def _cued_passages() -> list:
-    return [p for p in db.unused_passages("daily") if content.has_cues(p)]
+def _cued_passages(kind: str = "daily") -> list:
+    return [p for p in db.unused_passages(kind) if content.has_cues(p)]
 
 
 def _prune(profile, concepts, story_profile=None):
@@ -130,6 +131,18 @@ def refill(client, model: str) -> dict:
             for old in db.unused_passages("daily"):     # stories from before cues: replaced now
                 if not content.has_cues(old):
                     db.delete_passage(old["id"])
+            # progress checks draw on stories kept apart, so they are never practised
+            tries, offset = 0, len(order) // 2
+            while len(_cued_passages("probe")) < cfg["probe_passages_in_stock"] and tries < 4:
+                tries += 1
+                pool = (order[offset:] + order[:offset])[:pool_size]
+                offset = (offset + cfg["passage_items"]) % max(len(order), 1)
+                p = content.generate_passage(draft, stories, pool, cfg, concepts,
+                                             avoid_titles=db.recent_passage_titles(), log=db.log_generation,
+                                             judge=judge)
+                if p is not None:
+                    db.add_passage("probe", p)
+                    done["probes"] = done.get("probes", 0) + 1
         except Exception as e:                  # no network, no credits: what's in stock still works
             done["error"] = str(e)[:300]
         return done
@@ -186,12 +199,16 @@ def new_session(kind: str = "daily") -> dict:
             passage = p
             break
     queue = _warmup_queue(profile, concepts, cfg) if kind == "daily" else []
-    st = session.start(session.PHASES if kind == "daily" else ("plan", "deliver"), 3 if kind == "daily" else 1)
+    if kind == "daily":
+        st = session.start(session.PHASES, 3)
+    else:   # a progress check: one telling, no clock, no feedback; the English baseline once ever
+        st = session.start(("plan", "deliver") + (() if probe_status(cfg)["baseline_done"] else ("baseline",)), 1)
     if not queue and "warmup" in st.available:
         st = session.degrade(st, "content", "no warm-up sentences in stock yet", drop=("warmup",))
     if passage is None:
-        st = session.degrade(st, "content", "no message in stock: warm-up only today",
-                             drop=("plan", "deliver", "feedback"))
+        st = session.degrade(st, "content", "no message in stock: warm-up only today" if kind == "daily"
+                             else "no unseen story in stock yet: try again after a refill",
+                             drop=("plan", "deliver", "feedback", "baseline"))
     if not stt.available():
         st = session.degrade(st, "asr", "speech recognition unavailable: timing only, no transcripts")
     limit = first_limit(cfg) if kind == "daily" else None
@@ -308,6 +325,8 @@ def delivery(sid: int, audio: bytes) -> dict:
     cfg = config.load()
     row = db.get_session(sid)
     st = session.SessionState.from_dict(row["state"])
+    if st.phase == "baseline":
+        return _baseline(sid, audio, cfg)
     if st.phase != "deliver":
         raise ValueError(f"not delivering (phase {st.phase})")
     n, limit = st.delivered + 1, session.delivery_limit(st, row["first_limit_s"], cfg)
@@ -408,3 +427,150 @@ def feedback_stats() -> dict:
             "judged": len(judged), "right": sum(judged),
             "unsure": sum(1 for r in rows if r["status"] == "unsure"),
             "llm_down": sum(1 for r in rows if r["status"] == "llm_down")}
+
+
+# ------------------------------------------------------------------ progress (probes, baseline)
+
+DAY = 86400
+
+
+def _probes() -> list:
+    """Finished progress checks with their Japanese telling, oldest first."""
+    out = []
+    for s in reversed(db.sessions("probe", 500)):
+        d = next((d for d in db.deliveries(s["id"]) if d["metrics"].get("language", "ja") == "ja"), None)
+        if s["ended_at"] and d:
+            out.append({"session": s, "delivery": d})
+    return out
+
+
+def _baseline_delivery() -> dict | None:
+    return next((d for s in db.sessions("probe", 500) for d in db.deliveries(s["id"])
+                 if d["metrics"].get("language") == "en"), None)
+
+
+def probe_status(cfg: dict | None = None) -> dict:
+    """When the next progress check is due (every probe_every_days; now if never)."""
+    cfg = cfg or config.load()
+    probes = _probes()
+    last = probes[-1]["session"]["started_at"] if probes else None
+    due_at = last + cfg["probe_every_days"] * DAY if last else None
+    return {"due": due_at is None or time.time() >= due_at, "last": last, "due_at": due_at,
+            "count": len(probes), "baseline_done": _baseline_delivery() is not None,
+            "stock": len(_cued_passages("probe"))}
+
+
+def _baseline(sid: int, audio: bytes, cfg: dict) -> dict:
+    """The English baseline: the same story told in English, timing only (VAD).
+    Measured once, so personal speaking style isn't read as Japanese ability."""
+    segments = stt.speech_segments(audio, cfg["pause_min_ms"])
+    m = metrics.delivery_metrics(segments, [], None, cfg["pause_min_ms"])
+    m["language"] = "en"
+    db.add_delivery(sid, 2, None, None, "", None, m)
+    return {"n": 2, "limit_s": None, "transcript": "", "metrics": m, "previous": None, "baseline": True}
+
+
+def _run_s(m: dict) -> float | None:
+    """Mean seconds of speech between pauses: comparable across languages."""
+    return round(m["speaking_time_s"] / (m["pause_count"] + 1), 2) if m.get("speaking_time_s") else None
+
+
+def progress() -> dict:
+    """The progress chart's data: one point per progress check (unseen story,
+    no clock, no feedback), the English baseline, and how far the pause
+    measures can be trusted (calibration)."""
+    keys = ("mid_clause_pauses_per_min", "articulation_rate", "speech_rate", "pauses_per_min", "mean_pause_ms")
+    points = [{"date": p["session"]["started_at"], "title": ((p["session"]["plan"] or {}).get("passage") or {}).get("title"),
+               **{k: p["delivery"]["metrics"].get(k) for k in keys}, "run_s": _run_s(p["delivery"]["metrics"])}
+              for p in _probes()]
+    b = _baseline_delivery()
+    baseline = b and {"pauses_per_min": b["metrics"].get("pauses_per_min"),
+                      "mean_pause_ms": b["metrics"].get("mean_pause_ms"), "run_s": _run_s(b["metrics"])}
+    return {"probes": points, "baseline": baseline, "status": probe_status(), "calibration": calibration_report()}
+
+
+# ------------------------------------------------------------------ calibration
+
+def _clip_file(d: dict) -> str | None:
+    path = d.get("clip_path") and os.path.join(ROOT, d["clip_path"])
+    return path if path and os.path.exists(path) else None
+
+
+def calibration_clips() -> list:
+    """Kept clips, newest first, with whether each has been hand-checked."""
+    checked = {c["delivery_id"] for c in db.calibrations()}
+    return [{"delivery_id": d["id"], "session_id": d["session_id"], "n": d["n"], "ts": d["ts"],
+             "pauses": len(d["metrics"].get("pauses", [])), "checked": d["id"] in checked}
+            for d in db.clip_deliveries() if _clip_file(d)]
+
+
+def calibration_clip(delivery_id: int) -> dict | None:
+    """What the page draws: the waveform outline, the detected pauses (with
+    their place: mid-clause or boundary) and the words around them."""
+    d = db.get_delivery(delivery_id)
+    path = d and _clip_file(d)
+    if not path:
+        return None
+    with open(path, "rb") as f:
+        duration, env = stt.envelope(f.read())
+    words = d["metrics"].get("words") or []
+    saved = next((c["marked"] for c in db.calibrations() if c["delivery_id"] == delivery_id), None)
+    return {"delivery_id": delivery_id, "duration": duration, "envelope": env, "step_ms": 20,
+            "pauses": [{"start": p["start"], "end": p["end"], "ms": p["ms"], "location": p["location"],
+                        "before": "".join(w["word"] for w in words[max(0, p["after"] - 2):p["after"] + 1]).strip()
+                        if p.get("after") is not None and p["after"] < len(words) else None}
+                       for p in d["metrics"].get("pauses", [])],
+            "transcript": d["transcript"], "saved": saved}
+
+
+def calibration_audio(delivery_id: int) -> bytes | None:
+    d = db.get_delivery(delivery_id)
+    path = d and _clip_file(d)
+    if not path:
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def save_calibration(delivery_id: int, marked: dict) -> dict:
+    """marked: {"pauses": [{"real": bool, "location": mid|boundary}] in the
+    order detected, "missed": [{"at": seconds}]}."""
+    d = db.get_delivery(delivery_id)
+    if not d:
+        raise ValueError("no such delivery")
+    detected = d["metrics"].get("pauses", [])
+    if len(marked.get("pauses", [])) != len(detected):
+        raise ValueError("one mark per detected pause")
+    db.save_calibration(delivery_id, detected, marked)
+    return calibration_report()
+
+
+def calibration_report(cfg: dict | None = None) -> dict:
+    """How well the detected pauses agree with your marks, over every checked
+    clip: precision (detected pauses that were real), recall (real pauses that
+    were detected), and agreement on where they fell (mid-clause or boundary)."""
+    cfg = cfg or config.load()
+    rows = db.calibrations()
+    detected = real = missed = placed = agree = 0
+    for r in rows:
+        marks = r["marked"]["pauses"]
+        detected += len(marks)
+        for p, mk in zip(r["detected"], marks):
+            if mk.get("real"):
+                real += 1
+                if p.get("location"):
+                    placed += 1
+                    agree += mk.get("location") == p["location"]
+        pauses = [(p["start"], p["end"]) for p in r["detected"]]
+        tol = cfg["calibration_match_ms"] / 1000
+        missed += sum(1 for m in r["marked"].get("missed", [])
+                      if not any(a - tol <= m["at"] <= b + tol for a, b in pauses))
+    ratio = lambda a, b: round(a / b, 3) if b else None
+    out = {"clips": len(rows), "target": cfg["calibration_clips_target"], "detected": detected,
+           "precision": ratio(real, detected), "recall": ratio(real, real + missed),
+           "location_agreement": ratio(agree, placed)}
+    bar = cfg["calibration_trust"]
+    enough = len(rows) >= cfg["calibration_clips_target"]
+    out["pauses_trusted"] = enough and all(v is not None and v >= bar for v in (out["precision"], out["recall"]))
+    out["location_trusted"] = enough and out["location_agreement"] is not None and out["location_agreement"] >= bar
+    return out

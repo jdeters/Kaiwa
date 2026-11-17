@@ -47,17 +47,20 @@ def refill():                      # sync: generation calls Claude
 
 @router.get("/sessions")
 def recent():
-    """Recent sessions with their summaries, newest first (the Progress page)."""
+    """Recent practice sessions with their summaries, newest first (the Progress page)."""
     return [{"id": s["id"], "kind": s["kind"], "started_at": s["started_at"], "summary": s["summary"],
              "title": ((s["plan"] or {}).get("passage") or {}).get("title")}
-            for s in db.sessions() if s["summary"]]
+            for s in db.sessions("daily") if s["summary"]]      # practice only: progress checks are charted apart
 
 
 @router.post("/sessions")
-def start():                       # sync: refreshes the known set from Anki
+def start(kind: str = "daily"):    # sync: refreshes the known set from Anki
+    """kind: daily (practice) or probe (the progress check, on an unseen story)."""
     if not learner.profile():
         return JSONResponse({"error": "no learner profile yet: build it from Anki in Settings"}, status_code=409)
-    return service.new_session("daily")
+    if kind not in ("daily", "probe"):
+        return JSONResponse({"error": f"unknown kind {kind!r}"}, status_code=400)
+    return service.new_session(kind)
 
 
 @router.get("/sessions/{sid}")
@@ -120,3 +123,35 @@ def verdict(sid: int, index: int, body: dict = Body(...)):
 @router.get("/feedback/stats")
 def feedback_stats():
     return service.feedback_stats()
+
+
+@router.get("/progress")
+def progress():
+    """Progress checks only (unseen stories), the English baseline, and calibration."""
+    return service.progress()
+
+
+@router.get("/calibration")
+def calibration():
+    return {"clips": service.calibration_clips(), "report": service.calibration_report()}
+
+
+@router.get("/calibration/{delivery_id}")
+def calibration_clip(delivery_id: int):
+    return service.calibration_clip(delivery_id) or JSONResponse({"error": "no such clip"}, status_code=404)
+
+
+@router.get("/calibration/{delivery_id}/audio")
+def calibration_audio(delivery_id: int):
+    wav = service.calibration_audio(delivery_id)
+    if wav is None:
+        return JSONResponse({"error": "no such clip"}, status_code=404)
+    return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/calibration/{delivery_id}")
+def calibration_save(delivery_id: int, body: dict = Body(...)):
+    try:
+        return service.save_calibration(delivery_id, body)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)

@@ -10,7 +10,7 @@ const flu = {
   warm: 0, warmEnd: null, warmMarks: [], pending: [],
 };
 const FLU_STEPS = [["warmup", "Warm-up"], ["plan", "Plan"], ["tell1", "Tell it"], ["feedback", "Feedback"],
-                   ["tell23", "Tell it again ×2"]];
+                   ["tell23", "Tell it again ×2"], ["baseline", "In English"]];
 /* the step a state is on (the deliveries are split around the feedback) */
 const fluStep = st => st.phase === "deliver" ? (st.delivered === 0 ? "tell1" : "tell23") : st.phase;
 const fluStepAvailable = (st, step) => step.startsWith("tell") ? st.available.includes("deliver")
@@ -30,21 +30,22 @@ function renderTokens(tokens) {
     seg.r ? `<ruby>${esc(seg.t)}<rt>${esc(seg.r)}</rt></ruby>` : esc(seg.t)).join("")).join("");
 }
 
-$("#card-fluency").addEventListener("click", fluStart);
+$("#card-fluency").addEventListener("click", () => fluStart("daily"));
+$("#card-probe").addEventListener("click", () => fluStart("probe"));
 $("#flu-back").addEventListener("click", () => show("home"));
 $("#flu-skip").addEventListener("click", () => fluAct("skip"));
 $("#flu-abort").addEventListener("click", () => { if (confirm("End this session now?")) fluAct("abort"); });
 $("#flu-furigana").addEventListener("change", e => $("#flu-body").classList.toggle("no-furigana", !e.target.checked));
 
-async function fluStart() {
+async function fluStart(kind = "daily") {
   show("fluency");
-  const resume = flu.sid && flu.v && !["done", "aborted"].includes(flu.v.state.phase);
+  const resume = flu.sid && flu.v && flu.v.kind === kind && !["done", "aborted"].includes(flu.v.state.phase);
   $("#flu-body").innerHTML = fluLoading(resume ? "Picking up where you left off…" : "Checking what you know…");
   flu.micBlocked = !(await fluMicOpen());
   let v;
   if (resume) v = await api.get(`/api/fluency/sessions/${flu.sid}`);
   else {
-    const r = await fetch("/api/fluency/sessions", { method: "POST" });
+    const r = await fetch(`/api/fluency/sessions?kind=${kind}`, { method: "POST" });
     v = await r.json();
     if (!r.ok) { $("#flu-body").innerHTML = `<div class="scene-card">⚠️ ${esc(v.error || "Couldn't start")}</div>`; return; }
     Object.assign(flu, { sid: v.session_id, warm: 0, warmEnd: null, warmMarks: [], pending: [] });
@@ -84,7 +85,10 @@ function fluRender(v) {
   fluHalt();
   const st = v.state, ph = st.phase, done = ["done", "aborted"].includes(ph);
   const order = FLU_STEPS.map(s => s[0]), now = fluStep(st);
-  $("#flu-steps").innerHTML = FLU_STEPS.filter(([p]) => p !== "feedback" || st.deliveries > 1).map(([p, label]) => {
+  // a progress check shows only its own steps; daily practice shows the unavailable ones struck out
+  const shown = ([p]) => v.kind === "probe" ? fluStepAvailable(st, p) && p !== "tell23"
+    : p !== "baseline" && (p !== "feedback" || st.deliveries > 1);
+  $("#flu-steps").innerHTML = FLU_STEPS.filter(shown).map(([p, label]) => {
     const cls = p === now ? "now" : !fluStepAvailable(st, p) ? "off" : done || order.indexOf(p) < order.indexOf(now) ? "past" : "";
     return `<span class="${cls}">${label}</span>`;
   }).join("");
@@ -95,7 +99,8 @@ function fluRender(v) {
   if (flu.micBlocked) notes.push("Microphone blocked: allow it in the browser, then start again. The warm-up still works without it.");
   st.degraded.forEach(d => notes.push(d.detail));
   $("#flu-notice").innerHTML = notes.map(n => `<div class="notice">${icon("info")} ${esc(n)}</div>`).join("");
-  ({ warmup: fluWarmup, plan: fluPlan, deliver: fluDeliver, feedback: fluFeedback }[ph] || fluSummary)(v);
+  ({ warmup: fluWarmup, plan: fluPlan, deliver: fluDeliver, feedback: fluFeedback, baseline: fluDeliver }[ph]
+    || fluSummary)(v);
 }
 
 /* resolves on one of the keys or a tap on el */
@@ -211,7 +216,8 @@ function fluPlan(v) {
   const end = performance.now() + cfg.plan_s * 1000;
   $("#flu-body").innerHTML = `<div class="flu-card">
     <div class="flu-top"><b>${esc(p.title || "Today's story")}</b><span>${icon("timer")} <b id="flu-clock"></b></span></div>
-    <p class="sub">Read it and listen. You'll tell it three times in your own words, with only the notes on the right.</p>
+    <p class="sub">Read it and listen. You'll tell it ${v.kind === "probe" ? "once" : "three times"} in your own words,
+      with only the notes on the right.</p>
     <div class="flu-lines">${p.lines.map((l, k) =>
       `<div class="flu-line" data-k="${k}">${fluJa(l.tokens, l.japanese)}${l.cue ? `<span class="flu-cue-note">${esc(l.cue)}</span>` : ""}</div>`).join("")}</div>
     <div class="flu-controls">
@@ -248,11 +254,16 @@ function fluDeliver(v) {
   const who = listeners[(n - 1) % Math.max(listeners.length, 1)] || "your listener";
   // the outline: what to say, so the effort goes into saying it (stories from before cues have none)
   const cues = (v.plan.passage?.lines || []).map(l => l.cue).filter(Boolean);
+  const english = st.phase === "baseline", check = v.kind === "probe";
+  const title = english ? "Now tell the same story in English" : `Tell ${esc(who)} the story`;
+  const hint = english ? "At your normal pace. This is measured once, so your own speaking style isn't counted against your Japanese."
+    : check ? "A progress check on a story you haven't practised: no clock, no feedback. Speak as you naturally would."
+    : n === 1 ? "In your own words. Keep going; don't stop to fix mistakes."
+    : "Same story, new listener, less time. Keep it moving.";
   $("#flu-body").innerHTML = `<div class="flu-card flu-deliver">
-    <div class="flu-listener l${(n - 1) % 3}"><span>${esc(who[0] || "?")}</span></div>
-    <div class="flu-top"><b>Tell ${esc(who)} the story</b><span class="sub">${icon("timer")} ${limit ? `${Math.round(limit)} seconds` : "no time limit"}</span></div>
-    <p class="sub">${n === 1 ? "In your own words. Keep going; don't stop to fix mistakes."
-      : "Same story, new listener, less time. Keep it moving."}</p>
+    <div class="flu-listener l${(n - 1) % 3}"><span>${esc(english ? "E" : who[0] || "?")}</span></div>
+    <div class="flu-top"><b>${title}</b><span class="sub">${icon("timer")} ${limit ? `${Math.round(limit)} seconds` : "no time limit"}</span></div>
+    <p class="sub">${hint}</p>
     ${cues.length ? `<ol class="flu-outline">${cues.map(c => `<li>${esc(c)}</li>`).join("")}</ol>` : ""}
     <div class="flu-bar"><div id="flu-bar"></div></div>
     <div class="flu-controls">
@@ -280,7 +291,9 @@ function fluDeliver(v) {
     if (ep !== flu.epoch) return;
     const used = r.metrics && r.metrics.filled != null ? `${Math.round(r.metrics.filled * 100)}% of the time used` : "Recorded";
     const silent = r.metrics && !r.metrics.speaking_time_s;
-    const nextLabel = n === 1 && st.deliveries > 1 && st.available.includes("feedback") ? "Feedback"
+    const nextLabel = english ? "Finish"
+      : check ? (st.available.includes("baseline") ? "Now in English" : "Finish")
+      : n === 1 && st.deliveries > 1 && st.available.includes("feedback") ? "Feedback"
       : n < st.deliveries ? "Next listener" : "See how it went";
     $("#flu-result").innerHTML = (silent ? `<p class="flu-warn">${icon("mic")} No speech in that recording. Check the mic meter at the top.</p>`
       : `<p class="sub">${used}.</p>`) +
@@ -356,6 +369,7 @@ async function fluFeedback(v) {
 /* --------------------------------------------------------------- summary */
 function fluSummary(v) {
   fluMicClose();
+  if (v.kind === "probe") return fluCheckSummary(v);
   const s = v.summary || {}, ds = s.deliveries || [], w = s.warmup || {}, fd = s.first_delivery_s;
   const f = (x, d, k) => x == null ? "–" : k === "filled" ? `${Math.round(x * 100)}%` : (+x).toFixed(d);
   $("#flu-body").innerHTML = `<div class="flu-card">
@@ -368,6 +382,21 @@ function fluSummary(v) {
     ${fd && fd.after !== fd.before ? `<p class="sub">Next time the first telling gets ${Math.round(fd.after)} seconds (was ${Math.round(fd.before)}).</p>` : ""}
     <div class="flu-controls"><button class="btn" id="flu-home">Home</button></div></div>`;
   $("#flu-home").addEventListener("click", () => { flu.sid = null; show("home"); });
+}
+
+/* a progress check: its one telling is a point on the progress chart */
+function fluCheckSummary(v) {
+  const s = v.summary || {}, d = (s.deliveries || []).find(x => x.n === 1);
+  const f = (x, k) => x == null ? "–" : (+x).toFixed(k);
+  $("#flu-body").innerHTML = `<div class="flu-card">
+    <div class="flu-top"><b>${s.outcome === "aborted" ? "Progress check ended" : "Progress check done"}</b></div>
+    ${d ? `<p>Mid-clause pauses: <b>${f(d.mid_clause_pauses_per_min, 1)}</b> per minute ·
+      Articulation rate: <b>${f(d.articulation_rate, 2)}</b> morae/s</p>
+      <p class="sub">This is a point on your progress chart. The next check is in 14 days.</p>` : ""}
+    <div class="flu-controls"><button class="btn" id="flu-home">Home</button>
+      <button class="btn primary" id="flu-progress">See progress</button></div></div>`;
+  $("#flu-home").addEventListener("click", () => { flu.sid = null; show("home"); });
+  $("#flu-progress").addEventListener("click", () => { flu.sid = null; show("progress"); });
 }
 
 /* ------------------------------------------------------------ recording */

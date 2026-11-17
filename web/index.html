@@ -34,6 +34,12 @@
         </div>
       </header>
       <div id="setup-banner" class="setup-banner hidden"></div>
+      <div class="mode-card probe hidden" id="card-probe">
+        <svg class="icon mode-icon"><use href="/static/icons.svg#trending-up"/></svg>
+        <div><h3>Progress check due <small>~5 min</small></h3>
+        <p id="probe-text">A story you haven't practised: read it, then tell it once, with no clock and no feedback.
+          This is what your progress chart is built from.</p></div>
+      </div>
       <div class="mode-card fluency" id="card-fluency">
         <svg class="icon mode-icon"><use href="/static/icons.svg#timer"/></svg>
         <div><h3>Today's session <small>~10 min</small></h3>
@@ -92,10 +98,23 @@
     <!-- PROGRESS -->
     <section id="view-progress" class="view hidden">
       <h1><svg class="icon h1-icon"><use href="/static/icons.svg#trending-up"/></svg> Progress</h1>
-      <p class="sub">Real progress is measured on stories you've never practised, in a probe every 14 days
-        (coming soon). Until then, here are your recent sessions: the change from your first to your third
-        telling is practice gain, not progress.</p>
+      <p class="sub">Progress is measured only on stories you've never practised: a progress check every 14 days,
+        one telling, no clock, no feedback. Practice sessions improve within themselves; that's not the same thing.</p>
+      <div id="progress-checks"></div>
+      <h2 class="sect">Can the numbers be trusted?</h2>
+      <div id="progress-trust"></div>
+      <h2 class="sect">Practice sessions</h2>
+      <p class="sub">The change from your first to your last telling in each session: practice gain, not progress.</p>
       <div id="progress-sessions"></div>
+    </section>
+
+    <!-- CALIBRATION (from Progress) -->
+    <section id="view-calibration" class="view hidden">
+      <header class="chat-head">
+        <button id="cal-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
+        <div class="chat-title"><h2>Check the pause measurements</h2></div>
+      </header>
+      <div class="flu-body"><div id="cal-body" class="flu-card"></div></div>
     </section>
 
     <!-- SETTINGS -->
@@ -195,6 +214,8 @@
     <div class="modal-btns"><button class="btn primary" id="ob-start">はじめましょう！ Let's go ➤</button></div>
   </div>
 </div>
+
+<div id="chart-tip" class="chart-tip hidden"></div>
 
 <script src="/static/qrcode.js"></script>
 <script src="/static/wanakana.min.js"></script>

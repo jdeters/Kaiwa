@@ -22,6 +22,8 @@ function show(view) {
   if (view !== "chat" && typeof rpLeave === "function") rpLeave();
   if (view === "home") loadHome();
   if (view === "progress") loadProgress();
+  if (view === "calibration") loadCalibration();
+  else if (cal.audio) { cal.audio.pause(); cal.audio = null; }
   if (view === "settings") loadSettings();
 }
 $$(".nav-btn").forEach(b => b.addEventListener("click", () => show(b.dataset.view)));
@@ -83,10 +85,61 @@ async function loadHome() {
   const s = await api.get("/api/fluency/stock").catch(() => null);
   $("#home-stock").innerHTML = !s ? "" : s.warning ? `${icon("info")} ${esc(s.warning)}`
     : `${s.passages} stories ready · warm-up sentences for ${s.sentence_items} items`;
+  const pr = await api.get("/api/fluency/progress").catch(() => null);
+  const due = pr && pr.status.due && pr.status.stock > 0;
+  $("#card-probe").classList.toggle("hidden", !due);
+  if (due && !pr.status.count) $("#probe-text").textContent = "Your first one: a story you haven't practised, told once " +
+    "with no clock and no feedback, then once in English. It's the starting point of your progress chart.";
 }
 
 /* ============================================================== progress */
+const fmtDate = t => new Date(t * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/* one measure over the progress checks: a small line chart, one series (its
+   title names it), recessive axes, hover for values; ref = a dashed reference line */
+function lineChart({ title, unit, better, points, ref = null, digits = 1 }) {
+  const W = 320, H = 150, L = 36, R = 12, T = 12, B = 26;
+  const ys = points.map(p => p.y).concat(ref ? [ref.y] : []).filter(y => y != null);
+  if (!ys.length) return "";
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  const pad = (hi - lo) * 0.15 || Math.max(Math.abs(hi) * 0.15, 0.5);
+  lo = Math.max(0, lo - pad); hi += pad;
+  const X = i => points.length < 2 ? (L + W - R) / 2 : L + i * (W - L - R) / (points.length - 1);
+  const Y = y => T + (hi - y) * (H - T - B) / (hi - lo);
+  const f = y => (+y).toFixed(digits);
+  const pts = points.map((p, i) => p.y == null ? null : [X(i), Y(p.y), p]).filter(Boolean);
+  const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join("");
+  return `<figure class="chart"><figcaption><b>${esc(title)}</b> <span class="sub">${esc(unit)} · ${better} is better</span></figcaption>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)}">
+      <line class="axis" x1="${L}" x2="${W - R}" y1="${H - B}" y2="${H - B}"/>
+      <text class="tick" x="${L - 6}" y="${Y(hi) + 4}" text-anchor="end">${f(hi)}</text>
+      <text class="tick" x="${L - 6}" y="${Y(lo) + 4}" text-anchor="end">${f(lo)}</text>
+      ${points.length ? `<text class="tick" x="${X(0)}" y="${H - 8}" text-anchor="${points.length < 2 ? "middle" : "start"}">${fmtDate(points[0].date)}</text>` : ""}
+      ${points.length > 1 ? `<text class="tick" x="${X(points.length - 1)}" y="${H - 8}" text-anchor="end">${fmtDate(points.at(-1).date)}</text>` : ""}
+      ${ref ? `<line class="ref" x1="${L}" x2="${W - R}" y1="${Y(ref.y)}" y2="${Y(ref.y)}"/>
+        <text class="tick" x="${W - R}" y="${Y(ref.y) - 4}" text-anchor="end">${esc(ref.label)} ${f(ref.y)}</text>` : ""}
+      <path class="series" d="${line}"/>
+      ${pts.map(([x, y]) => `<circle class="dot" cx="${x}" cy="${y}" r="4"/>`).join("")}
+      ${pts.map(([x, y, p]) => `<circle class="hit" cx="${x}" cy="${y}" r="12"
+        data-tip="${esc(fmtDate(p.date))}: ${f(p.y)} ${esc(unit)}${p.title ? " · " + esc(p.title) : ""}"/>`).join("")}
+    </svg></figure>`;
+}
+
+/* hover: one tooltip for every chart */
+document.addEventListener("mouseover", e => {
+  const tip = $("#chart-tip");
+  const hit = e.target.closest && e.target.closest(".hit");
+  if (!hit) { tip.classList.add("hidden"); return; }
+  const r = hit.getBoundingClientRect();
+  tip.textContent = hit.dataset.tip;
+  tip.style.left = `${r.left + r.width / 2}px`;
+  tip.style.top = `${r.top - 8}px`;
+  tip.classList.remove("hidden");
+});
+
 async function loadProgress() {
+  const pr = await api.get("/api/fluency/progress").catch(() => null);
+  if (pr) renderProgress(pr);
   const rows = await api.get("/api/fluency/sessions").catch(() => []);
   const f = (v, d) => v == null ? "–" : (+v).toFixed(d);
   const cell = (ds, k, d) => ds.length ? `${f(ds[0][k], d)} → ${f(ds[ds.length - 1][k], d)}` : "–";
@@ -99,6 +152,128 @@ async function loadProgress() {
         <td>${w.answers ? `${w.got}/${w.answers}` : "–"}</td>` +
         Object.entries(FLU_METRIC_LABELS).map(([k, [, , d]]) => `<td>${cell(ds, k, d)}</td>`).join("") + `</tr>`;
     }).join("") + `</table>`;
+}
+
+function renderProgress(pr) {
+  const pts = key => pr.probes.map(p => ({ date: p.date, y: p[key], title: p.title }));
+  const st = pr.status, b = pr.baseline, cal = pr.calibration;
+  const next = st.due ? "A progress check is due now (on Home)." : `Next check: ${fmtDate(st.due_at)}.`;
+  const f = (v, d) => v == null ? "–" : (+v).toFixed(d);
+  $("#progress-checks").innerHTML = !pr.probes.length
+    ? `<p>No progress check yet. ${st.stock ? "Your first is waiting on Home." : "The first one will appear on Home once an unseen story is ready."}</p>`
+    : `<p class="sub">${pr.probes.length} check${pr.probes.length > 1 ? "s" : ""}. ${next}
+         ${pr.probes.length < 2 ? "One point so far: a trend needs at least a few." : ""}</p>
+       <div class="charts">
+         ${lineChart({ title: "Mid-clause pauses", unit: "per minute", better: "lower", points: pts("mid_clause_pauses_per_min") })}
+         ${lineChart({ title: "Articulation rate", unit: "morae/s", better: "higher", points: pts("articulation_rate"), digits: 2 })}
+         ${lineChart({ title: "All pauses", unit: "per minute", better: "lower", points: pts("pauses_per_min"),
+                       ref: b && b.pauses_per_min != null ? { y: b.pauses_per_min, label: "your English" } : null })}
+       </div>
+       ${cal.location_trusted ? "" : `<p class="sub">Mid-clause pauses depend on where the recognizer puts each pause; treat
+         that chart as provisional until the pause check below agrees.</p>`}
+       <table class="flu-metrics"><tr><th>Date</th><th>Story</th><th>Mid-clause pauses/min</th><th>Articulation (morae/s)</th>
+         <th>All pauses/min</th><th>Mean pause (ms)</th></tr>
+         ${pr.probes.map(p => `<tr><td>${fmtDate(p.date)}</td><td>${esc(p.title || "–")}</td><td>${f(p.mid_clause_pauses_per_min, 1)}</td>
+           <td>${f(p.articulation_rate, 2)}</td><td>${f(p.pauses_per_min, 1)}</td><td>${f(p.mean_pause_ms, 0)}</td></tr>`).join("")}
+         ${b ? `<tr class="sub"><td>English</td><td>(baseline)</td><td>–</td><td>–</td><td>${f(b.pauses_per_min, 1)}</td>
+           <td>${f(b.mean_pause_ms, 0)}</td></tr>` : ""}
+       </table>`;
+  const pct = v => v == null ? "–" : `${Math.round(v * 100)}%`;
+  $("#progress-trust").innerHTML = `<p class="sub">The pauses are found automatically. Before trusting the trends, check
+      ${cal.target} of your recordings by ear: ${cal.clips} checked so far.</p>
+    ${cal.clips ? `<p>Pauses found that were real: <b>${pct(cal.precision)}</b> · real pauses it found: <b>${pct(cal.recall)}</b>
+      · placed right (mid-clause or between): <b>${pct(cal.location_agreement)}</b></p>
+      <p class="sub">${cal.pauses_trusted ? "Pause counts: trusted." : "Pause counts: not trusted yet."}
+        ${cal.location_trusted ? "Pause placement: trusted." : "Pause placement: not trusted yet."}</p>` : ""}
+    <div class="flu-controls"><button class="btn" id="open-cal">Check recordings</button>
+      ${state.settings.keep_calibration_clips ? "" : `<span class="sub">Recordings are only kept if you turn that on in Settings.</span>`}</div>`;
+  $("#open-cal").addEventListener("click", () => show("calibration"));
+}
+
+/* ============================================================ calibration */
+/* Your ear against the pause finder: confirm or reject each detected pause,
+   say where it fell, and click the waveform where it missed one. */
+const cal = { clip: null, marks: [], missed: [], audio: null, raf: null };
+$("#cal-back").addEventListener("click", () => show("progress"));
+
+async function loadCalibration() {
+  if (cal.audio) { cal.audio.pause(); cal.audio = null; }
+  const r = await api.get("/api/fluency/calibration");
+  const rows = r.clips;
+  $("#cal-body").innerHTML = `<p class="sub">Each recording shows where the app found pauses. Listen, then for each one say
+      whether it was really a pause and whether it fell inside a clause or between sentences. Click the waveform where
+      you hear a pause it missed. ${r.report.clips} of ${r.report.target} checked.</p>` +
+    (rows.length ? `<table class="flu-metrics"><tr><th>Recording</th><th>Pauses found</th><th></th></tr>` +
+      rows.map(c => `<tr><td>${fmtDate(c.ts)} · telling ${c.n}</td><td>${c.pauses}</td>
+        <td><button class="btn small" data-cal="${c.delivery_id}">${c.checked ? "Check again" : "Check"}</button></td></tr>`).join("") + `</table>`
+      : `<p>No recordings kept yet. Turn on "Keep up to 20 delivery recordings" in Settings; the next tellings are kept.</p>`);
+  $$("[data-cal]").forEach(b => b.addEventListener("click", () => openClip(+b.dataset.cal)));
+}
+
+async function openClip(id) {
+  const c = await api.get(`/api/fluency/calibration/${id}`);
+  cal.clip = c;
+  cal.marks = c.pauses.map((p, k) => c.saved?.pauses?.[k] || { real: true, location: p.location || "mid" });
+  cal.missed = (c.saved?.missed || []).map(m => ({ ...m }));
+  cal.audio = new Audio(`/api/fluency/calibration/${id}/audio`);
+  $("#cal-body").innerHTML = `<div class="flu-top"><b>${c.transcript ? esc(c.transcript) : "Recording"}</b></div>
+    <div class="cal-wave" id="cal-wave"></div>
+    <div class="flu-controls"><button class="btn" id="cal-play">${icon("volume-2")} Play all</button>
+      <span class="sub">Click the waveform where you hear a pause it missed; click a red mark to remove it.</span></div>
+    <div id="cal-list"></div>
+    <div class="flu-controls"><button class="btn" id="cal-list-back">Back</button>
+      <button class="btn primary" id="cal-save">Save</button><span id="cal-msg" class="sub"></span></div>`;
+  $("#cal-play").addEventListener("click", () => playFrom(0, c.duration));
+  $("#cal-list-back").addEventListener("click", loadCalibration);
+  $("#cal-save").addEventListener("click", async () => {
+    const r = await api.post(`/api/fluency/calibration/${id}`, { pauses: cal.marks, missed: cal.missed });
+    $("#cal-msg").textContent = r.error ? r.error : "Saved ✓";
+  });
+  drawClip();
+}
+
+function playFrom(a, b) {
+  const au = cal.audio;
+  au.currentTime = Math.max(0, a);
+  au.play().catch(() => {});
+  cancelAnimationFrame(cal.raf);
+  const tick = () => {
+    const head = $("#cal-head");
+    if (head) head.setAttribute("x1", au.currentTime / cal.clip.duration * 1000), head.setAttribute("x2", au.currentTime / cal.clip.duration * 1000);
+    if (au.currentTime >= b) au.pause();
+    if (!au.paused) cal.raf = requestAnimationFrame(tick);
+  };
+  tick();
+}
+
+function drawClip() {
+  const c = cal.clip, W = 1000, H = 120, x = t => t / c.duration * W, n = c.envelope.length;
+  const bars = c.envelope.map((v, i) => `<rect class="env" x="${i * W / n}" y="${H / 2 - v * H / 2}" width="${Math.max(W / n - 0.5, 0.5)}" height="${Math.max(v * H, 1)}"/>`).join("");
+  const regions = c.pauses.map((p, k) => { const m = cal.marks[k];
+    return `<rect class="pause ${m.real ? m.location : "no"}" data-k="${k}" x="${x(p.start)}" y="0" width="${Math.max(x(p.end) - x(p.start), 3)}" height="${H}"><title>pause ${k + 1}</title></rect>`; }).join("");
+  const missed = cal.missed.map((m, k) => `<line class="missed" data-m="${k}" x1="${x(m.at)}" x2="${x(m.at)}" y1="0" y2="${H}"/>`).join("");
+  $("#cal-wave").innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${bars}${regions}${missed}
+    <line id="cal-head" class="head" x1="0" x2="0" y1="0" y2="${H}"/></svg>`;
+  $("#cal-wave svg").addEventListener("click", e => {
+    if (e.target.dataset.m != null) { cal.missed.splice(+e.target.dataset.m, 1); return drawClip(); }
+    if (e.target.dataset.k != null) { const k = +e.target.dataset.k; return playFrom(c.pauses[k].start - 1, c.pauses[k].end + 1); }
+    const r = e.currentTarget.getBoundingClientRect();
+    cal.missed.push({ at: +((e.clientX - r.left) / r.width * c.duration).toFixed(2) });
+    drawClip();
+  });
+  const opt = (k, v, label) => `<label><input type="radio" name="p${k}" value="${v}"
+    ${(v === "no" ? !cal.marks[k].real : cal.marks[k].real && cal.marks[k].location === v) ? "checked" : ""}> ${label}</label>`;
+  $("#cal-list").innerHTML = c.pauses.length ? `<table class="flu-metrics"><tr><th>Pause</th><th></th><th>What it really was</th></tr>` +
+    c.pauses.map((p, k) => `<tr><td>${k + 1}. ${(p.ms / 1000).toFixed(1)}s${p.before ? ` after 「${esc(p.before)}」` : ""}</td>
+      <td><button class="btn small" data-play="${k}">${icon("volume-2")}</button></td>
+      <td class="cal-opts">${opt(k, "mid", "inside a clause")} ${opt(k, "boundary", "between sentences/clauses")} ${opt(k, "no", "not a pause")}</td></tr>`).join("") + `</table>`
+    : `<p class="sub">No pauses found in this recording.</p>`;
+  $$("[data-play]").forEach(b => b.addEventListener("click", () => { const p = c.pauses[+b.dataset.play]; playFrom(p.start - 1, p.end + 1); }));
+  $$("#cal-list input").forEach(i => i.addEventListener("change", () => {
+    const k = +i.name.slice(1);
+    cal.marks[k] = i.value === "no" ? { real: false, location: cal.marks[k].location } : { real: true, location: i.value };
+    drawClip();
+  }));
 }
 
 /* ============================================================== settings */

@@ -74,6 +74,20 @@ feedback_targets: 2
 # correction is worse than a missed one.
 feedback_min_confidence: -0.7
 
+# --- Progress: checked only on stories never practised ------------------------
+# Practice performance overstates learning (de Jong & Perfetti 2011), so the
+# progress chart is built only from probes: an unseen story of the same task
+# type, one telling, no clock, no feedback.
+probe_every_days: 14
+probe_passages_in_stock: 2      # kept apart from the daily stock: never practised
+# Calibration (N13): the pipeline's pauses are checked against your own marks
+# on kept clips before trends are trusted. A detected pause and a marked one
+# match when they overlap or lie within this of each other.
+calibration_match_ms: 150
+calibration_clips_target: 20    # hand-checked clips before the trends are called trusted
+calibration_trust: 0.8          # agreement needed (an automatic pause script correlating > .8 with manual
+                                # measures is the usual bar; Zhang et al. 2023)
+
 # --- Measurement --------------------------------------------------------------
 pause_min_ms: 250               # the common silent-pause threshold in the fluency literature
 

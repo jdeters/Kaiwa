@@ -3,9 +3,10 @@
 A daily session: warm-up (cued sentences, self-checked) → plan (read and hear
 today's message, once) → delivery 1 → feedback (between deliveries, only after
 the first) → deliveries 2 and 3, each with less time (delivery_ratios × the
-first delivery's limit) → done. A probe: plan →
-one delivery with no clock. Any phase can be completed or skipped, the session
-aborted at any point.
+first delivery's limit) → done. A probe (the progress check): plan → one
+delivery with no clock and no feedback → the English baseline, once ever (the
+same story told in English) → done. Any phase can be completed or skipped,
+the session aborted at any point.
 
 A phase the session can't run (no message in stock: no plan, no deliveries)
 is left out of `available`, or dropped later by degrade(); the session moves
@@ -16,7 +17,7 @@ Pure: state in, state out. The server persists it as JSON.
 """
 from dataclasses import asdict, dataclass, field
 
-PHASES = ("warmup", "plan", "deliver", "feedback")
+PHASES = ("warmup", "plan", "deliver", "feedback", "baseline")
 FINAL = ("done", "aborted")
 ACTIONS = ("complete", "skip", "abort")
 SUBSYSTEMS = ("anki", "asr", "tts", "llm", "content")
@@ -43,7 +44,7 @@ class SessionState:
         return cls(**d)
 
 
-_ORDER = ("warmup", "plan", "deliver")    # feedback sits inside deliver, after the first
+_ORDER = ("warmup", "plan", "deliver", "baseline")    # feedback sits inside deliver, after the first
 
 
 def _next(s: SessionState, after: str) -> str:
@@ -56,6 +57,8 @@ def start(available, deliveries: int) -> SessionState:
     s = SessionState(phase="warmup", available=[p for p in PHASES if p in available], deliveries=deliveries)
     if deliveries < 2 and "feedback" in s.available:      # feedback is between deliveries
         s.available.remove("feedback")
+    if deliveries > 1 and "baseline" in s.available:      # the baseline belongs to a progress check
+        s.available.remove("baseline")
     if "warmup" not in s.available:
         s.phase = _next(s, "warmup")
     return s

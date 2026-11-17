@@ -99,6 +99,16 @@ def cut(wav_bytes: bytes, start: float, end: float) -> bytes:
     return out.getvalue()
 
 
+def envelope(wav_bytes: bytes, step_ms: int = 20) -> tuple[float, list]:
+    """(duration in seconds, loudness per step_ms window from 0 to 1): the
+    waveform outline the calibration page draws."""
+    audio = _pcm16k(wav_bytes)
+    step = max(1, int(16000 * step_ms / 1000))
+    rms = [float(np.sqrt(np.mean(audio[k:k + step] ** 2))) for k in range(0, len(audio), step)] or [0.0]
+    top = max(rms) or 1.0
+    return len(audio) / 16000, [round(r / top, 3) for r in rms]
+
+
 def audio_check(wav_bytes: bytes) -> dict:
     """What a recording holds: length, peak and RMS level (dBFS) and seconds of
     speech by Silero VAD. Tells a silent or too-quiet microphone apart from

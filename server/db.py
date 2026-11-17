@@ -412,6 +412,34 @@ def feedback_rows() -> list:
         return [{**dict(r), "targets": json.loads(r["targets"])} for r in c.execute("SELECT * FROM feedback ORDER BY id")]
 
 
+def save_calibration(delivery_id: int, detected: list, marked: dict) -> int:
+    """Your hand-check of one clip (replaces an earlier one for it)."""
+    with _conn() as c:
+        c.execute("DELETE FROM calibration WHERE delivery_id=?", (delivery_id,))
+        cur = c.execute("INSERT INTO calibration (delivery_id, detected, marked, ts) VALUES (?,?,?,?)",
+                        (delivery_id, _json(detected), _json(marked), time.time()))
+        return cur.lastrowid
+
+
+def calibrations() -> list:
+    with _conn() as c:
+        return [{**dict(r), "detected": json.loads(r["detected"]), "marked": json.loads(r["marked"])}
+                for r in c.execute("SELECT * FROM calibration ORDER BY id")]
+
+
+def get_delivery(delivery_id: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM deliveries WHERE id=?", (delivery_id,)).fetchone()
+    return {**dict(r), "metrics": json.loads(r["metrics"])} if r else None
+
+
+def clip_deliveries() -> list:
+    """Deliveries whose audio was kept for calibration, newest first."""
+    with _conn() as c:
+        return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(
+            "SELECT * FROM deliveries WHERE clip_path IS NOT NULL ORDER BY id DESC")]
+
+
 def kept_clips() -> int:
     with _conn() as c:
         return c.execute("SELECT COUNT(*) FROM deliveries WHERE clip_path IS NOT NULL").fetchone()[0]

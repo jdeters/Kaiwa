@@ -120,6 +120,25 @@ Scores come from **audio timing**, never the transcript. Silero VAD splits each 
 
 Code: [server/fluency/metrics.py](server/fluency/metrics.py), [server/stt.py](server/stt.py).
 
+## Progress: checks on stories you haven't practised
+
+Practice performance overstates learning: in de Jong & Perfetti (2011) everyone improved during training, but only some kept it on new topics. So the progress chart is built from **progress checks** only, never from practice sessions.
+
+- **Every `probe_every_days` (14) days**, Home offers a check: a story from a separate stock (`probe_passages_in_stock`) that is never used for practice. Plan it, then tell it **once**, with no clock and no feedback.
+- **The English baseline, once:** after your first check, you tell the same story in English, at your normal pace. Part of your timing is personal style, not Japanese ability (Kahng 2020), so the chart shows your English pause rate as a dashed reference line. Only audio timing is measured for it (pauses per minute, mean pause, seconds of speech between pauses).
+- **The Progress page** draws one small chart per measure, one point per check: mid-clause pauses per minute (lower is better), articulation rate (higher is better), and all pauses per minute against your English. A table lists the same numbers. Practice sessions are listed separately below, as practice gains.
+
+## Can the numbers be trusted? (calibration)
+
+The pauses are found automatically, and where each one falls (inside a clause or between clauses) depends on the transcript. Before the trends are trusted, you check recordings by ear (N13 in the plan).
+
+- Opt in under Settings to keep up to `calibration_clips_max` (20) tellings.
+- Progress → Check recordings: each kept telling shows its waveform with the detected pauses shaded. For each pause you say whether it was really a pause, and whether it was inside a clause or between sentences/clauses. Clicking the waveform marks a pause it missed. Each pause can be played on its own.
+- The report: **pauses found that were real** (precision), **real pauses it found** (recall; a mark within `calibration_match_ms` of a detected pause isn't a miss), and **placed right** (mid-clause vs boundary agreement).
+- Pause counts are called trusted once `calibration_clips_target` (20) clips are checked with precision and recall at least `calibration_trust` (0.8, the usual bar for automatic pause scripts against manual marking). Placement is trusted separately. Until then, the mid-clause chart is labelled provisional.
+
+Code: [server/fluency/service.py](server/fluency/service.py) (`progress`, `calibration_*`), [web/app.js](web/app.js).
+
 ## When something fails
 
 A session always finishes. Each failure is noted in the session record and shown.
@@ -134,8 +153,8 @@ A session always finishes. Each failure is noted in the session record and shown
 
 ## Data
 
-SQLite (`data/kaiwa.db`): speaking cards, sentences, passages, sessions, warm-up reviews, deliveries, generation log, and (for later phases) feedback and calibration. A database from before this design is archived on first start (`kaiwa-archive-YYYYMMDD.db`), keeping your name and settings.
+SQLite (`data/kaiwa.db`): speaking cards, sentences, passages (daily and probe), sessions (daily and probe), warm-up reviews, deliveries (an English baseline is a delivery with `language: en`), feedback, calibration marks, generation log. A database from before this design is archived on first start (`kaiwa-archive-YYYYMMDD.db`), keeping your name and settings.
 
 ## Coming next
 
-From the plan: **trust and progress** (calibration page, English baseline, a probe on an unseen story every 14 days and a progress chart built only from probes), then **guided role-play**, then optional **shadowing and pitch-accent** drills.
+From the plan: **guided role-play** as a second spoken task type (goal cards, validated partner lines, three runs per scenario, response latency), alternating with retells in two-week blocks; then optional **shadowing and pitch-accent** drills.
