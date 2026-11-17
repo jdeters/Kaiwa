@@ -416,7 +416,7 @@ def _profile():
 
 W = lambda item: {"kind": "word", "item": item, "label": item, "meaning": ""}
 G_MASHITA = {"kind": "grammar", "item": "verb.mashita", "label": "～ました", "meaning": "did"}
-LINE = lambda j, e="It happened.": {"japanese": j, "reading": "", "english": e}
+LINE = lambda j, e="It happened.": {"japanese": j, "reading": "", "english": e, "cue": "what happened"}
 GOOD_P = {"title": "A film", "lines": [LINE("昨日、友達と映画を見ました。"), LINE("本も読みました。")]}
 BAD_P = {"title": "A magazine", "lines": [LINE("雑誌を読みました。")]}
 POOL = [W("映画"), W("友達"), W("犬")]
@@ -728,6 +728,7 @@ def env(temp_db, tmp_path, monkeypatch):
     p = _profile()
     monkeypatch.setattr(SV, "TMP", str(tmp_path / "tmp"))
     monkeypatch.setattr(SV.learner, "eligible", lambda: p)
+    monkeypatch.setattr(SV.learner, "readable", lambda: p)
     monkeypatch.setattr(SV.learner, "prepare_session", lambda: {"warning": None})
     monkeypatch.setitem(SV.learner._cache, "concepts", CONCEPTS)
     monkeypatch.setattr(SV, "_deck_sentences", lambda profile, concepts: [])
@@ -966,3 +967,45 @@ def test_unsure_feedback_shows_timing_but_no_words(env, monkeypatch):
     f = SV.feedback_view(sid, None, "m")
     assert f["status"] == "unsure" and f["words"] == [] and f["targets"] == [] and f["pause_count"] == 1
     assert env["llm"]["feedback_calls"] == 0                          # not even asked
+
+
+# ---------------------------------------------------------------- story cues and the wider story set
+
+def test_every_story_line_needs_a_short_cue():
+    no_cue = {"title": "t", "lines": [{**LINE("昨日、友達と映画を見ました。"), "cue": ""}]}
+    too_long = {"title": "t", "lines": [{**LINE("昨日、友達と映画を見ました。"),
+                                         "cue": "yesterday I saw a film with my friend at home"}]}
+    draft, calls = _drafter(no_cue, too_long, GOOD_P)
+    out = C.generate_passage(draft, _profile(), POOL, {**CFG, "passage_items": 1}, CONCEPTS)
+    assert out is not None and len(calls) == 3 and "needs a cue" in calls[1][-1]["content"]
+    assert C.has_cues(out) and not C.has_cues(no_cue)
+
+
+def test_stories_may_use_the_wider_reviewed_set(env, monkeypatch):
+    wider = _profile()
+    wider.snapshot["words"].append({"lemma": "雑誌", "reading": "ざっし", "meaning": "magazine", "tier": "familiar",
+                                    "source": "test", "lesson": None, "cards": [{"id": 99}]})
+    wider = Profile(wider.snapshot)
+    monkeypatch.setattr(SV.learner, "readable", lambda: wider)
+    story = {"title": "Magazines", "lines": [{**LINE("昨日、友達と雑誌を読みました。"), "cue": "magazine with a friend"},
+                                             LINE("映画も見ました。")]}
+    db.add_passage("daily", {**story, "items": ["映画"]})
+    db.add_sentences([{"item_id": "映画", "japanese": "映画を見ました。", "english": "I saw a movie.",
+                       "source": "generated"}])
+    v = SV.new_session()
+    assert v["plan"]["passage"]["title"] == "Magazines"           # 雑誌 is outside the speaking set
+    assert v["plan"]["passage"]["lines"][0]["cue"] == "magazine with a friend"
+
+
+def test_refill_replaces_stories_without_cues(env):
+    db.add_passage("daily", {"title": "Old", "lines": [{"japanese": "映画を見ました。", "reading": "", "english": "x"}],
+                             "items": ["映画"]})
+    SV.refill(None, "m")
+    titles = [p["title"] for p in db.unused_passages("daily")]
+    assert "Old" not in titles and len(titles) == CFG["passages_in_stock"]
+
+
+def test_a_refill_that_keeps_failing_stops(env, monkeypatch):
+    monkeypatch.setattr(SV.content, "generate_passage", lambda *a, **k: None)
+    done = SV.refill(None, "m")
+    assert done["passages"] == 0                                  # gave up instead of looping

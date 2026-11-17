@@ -568,3 +568,5 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
   position: fixed; z-index: 60; max-width: 250px; padding: 8px 12px; border-radius: 10px;
   background: var(--ink); color: #fff; font-size: .85rem; box-shadow: var(--shadow);
 }
+.flu-cue-note { float: right; font-size: .8rem; color: var(--sub); margin-left: 12px; }
+.flu-outline { margin: 0; padding-left: 1.4em; font-size: 1.15rem; line-height: 1.8; }

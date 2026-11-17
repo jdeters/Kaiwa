@@ -172,8 +172,8 @@ PASSAGE_SCHEMA = {
         "lines": {"type": "array", "items": {
             "type": "object",
             "properties": {"japanese": {"type": "string"}, "reading": {"type": "string"},
-                           "english": {"type": "string"}},
-            "required": ["japanese", "reading", "english"], "additionalProperties": False}},
+                           "english": {"type": "string"}, "cue": {"type": "string"}},
+            "required": ["japanese", "reading", "english", "cue"], "additionalProperties": False}},
     },
     "required": ["title", "lines"],
     "additionalProperties": False,
@@ -188,7 +188,10 @@ def passage_request(pool: list, need: int, avoid_titles: list = ()) -> str:
         "one another as a little story (what, when, with whom, how it went). No dialogue." + avoid + "\n\n"
         f"Choose {min(need, len(pool))} of these items, the ones that fit together in one story, and use "
         "each naturally:\n" + "\n".join(_item_line(t) for t in pool) + "\n\n"
-        "Return JSON: title (English, a few words), lines [{japanese, reading, english}], one sentence per line.")
+        "Return JSON: title (English, a few words), lines [{japanese, reading, english, cue}], one sentence "
+        "per line. cue: an outline note for the line in 2 to 5 English words, what it's about, not a "
+        "translation (\"his house: nearby\", \"went there yesterday\", \"7 tangerines\"). The learner sees "
+        "only the cues while retelling.")
 
 
 SENTENCES_SCHEMA = {
@@ -290,6 +293,18 @@ def _log(log, kind, drafts, regen, failures, status):
              "status": status, "failures": failures})
 
 
+CUE_MAX_WORDS = 6        # an outline note, not a translation
+
+
+def cue_ok(cue: str) -> bool:
+    return 0 < len((cue or "").split()) <= CUE_MAX_WORDS
+
+
+def has_cues(passage: dict) -> bool:
+    """Every line has its outline cue (stories made before cues existed don't)."""
+    return all(cue_ok(l.get("cue", "")) for l in passage["lines"])
+
+
 def generate_passage(draft, profile: Profile, pool: list, cfg: dict, concepts: dict,
                      avoid_titles: list = (), log=None, judge=None) -> dict | None:
     """draft(messages) -> {title, lines} (the LLM, mockable). A draft that passes
@@ -307,6 +322,8 @@ def generate_passage(draft, profile: Profile, pool: list, cfg: dict, concepts: d
             drafts += 1
             lines = [l.get("japanese", "") for l in out.get("lines") or []]
             check = check_lines(lines, profile, concepts, pool, need)
+            check.violations += [f"line {k + 1} 「{lines[k]}」: needs a cue of 2 to 5 English words"
+                                 for k, l in enumerate(out.get("lines") or []) if not cue_ok(l.get("cue", ""))]
             if check.valid:
                 bad = judged(judge, [(l.get("japanese", ""), l.get("english", "")) for l in out["lines"]])
                 check.violations += [f"line {k + 1} 「{lines[k]}」: {why}" for k, why in sorted(bad.items())]

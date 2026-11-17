@@ -211,9 +211,9 @@ function fluPlan(v) {
   const end = performance.now() + cfg.plan_s * 1000;
   $("#flu-body").innerHTML = `<div class="flu-card">
     <div class="flu-top"><b>${esc(p.title || "Today's story")}</b><span>${icon("timer")} <b id="flu-clock"></b></span></div>
-    <p class="sub">Read it and listen. You'll tell it three times in your own words, without the text.</p>
+    <p class="sub">Read it and listen. You'll tell it three times in your own words, with only the notes on the right.</p>
     <div class="flu-lines">${p.lines.map((l, k) =>
-      `<div class="flu-line" data-k="${k}">${fluJa(l.tokens, l.japanese)}</div>`).join("")}</div>
+      `<div class="flu-line" data-k="${k}">${fluJa(l.tokens, l.japanese)}${l.cue ? `<span class="flu-cue-note">${esc(l.cue)}</span>` : ""}</div>`).join("")}</div>
     <div class="flu-controls">
       <button class="btn" id="flu-play">${icon("volume-2")} Play again</button>
       <button class="btn primary" id="flu-go">I'm ready</button>
@@ -246,11 +246,14 @@ function fluDeliver(v) {
   const ep = flu.epoch, st = v.state, n = st.delivered + 1, limit = v.delivery_limit;
   const listeners = v.plan.listeners || [];
   const who = listeners[(n - 1) % Math.max(listeners.length, 1)] || "your listener";
+  // the outline: what to say, so the effort goes into saying it (stories from before cues have none)
+  const cues = (v.plan.passage?.lines || []).map(l => l.cue).filter(Boolean);
   $("#flu-body").innerHTML = `<div class="flu-card flu-deliver">
     <div class="flu-listener l${(n - 1) % 3}"><span>${esc(who[0] || "?")}</span></div>
     <div class="flu-top"><b>Tell ${esc(who)} the story</b><span class="sub">${icon("timer")} ${limit ? `${Math.round(limit)} seconds` : "no time limit"}</span></div>
     <p class="sub">${n === 1 ? "In your own words. Keep going; don't stop to fix mistakes."
       : "Same story, new listener, less time. Keep it moving."}</p>
+    ${cues.length ? `<ol class="flu-outline">${cues.map(c => `<li>${esc(c)}</li>`).join("")}</ol>` : ""}
     <div class="flu-bar"><div id="flu-bar"></div></div>
     <div class="flu-controls">
       <button class="btn primary" id="flu-go">${icon("mic")} Start</button>

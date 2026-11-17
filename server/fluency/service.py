@@ -42,12 +42,24 @@ def stock_status(cfg: dict | None = None) -> dict:
     return {"passages": passages, "sentence_items": items_ready, "warning": warning}
 
 
-def _prune(profile, concepts):
+def _story_profile():
+    """The known set stories are written in: any graduated Anki card (the
+    roleplay reading set), wider than the speaking set. A story is read and
+    heard before it's told, so recognition is enough for its words; it is still
+    built around the weakest speaking items."""
+    return learner.readable() or learner.eligible()
+
+
+def _cued_passages() -> list:
+    return [p for p in db.unused_passages("daily") if content.has_cues(p)]
+
+
+def _prune(profile, concepts, story_profile=None):
     """Drop stored content that no longer passes today's known set."""
     stale = [s["id"] for s in db.sentences() if not content.check_lines([s["japanese"]], profile, concepts).valid]
     db.delete_sentences(stale)
     for p in db.unused_passages("daily"):
-        if not content.check_lines([l["japanese"] for l in p["lines"]], profile, concepts).valid:
+        if not content.check_lines([l["japanese"] for l in p["lines"]], story_profile or profile, concepts).valid:
             db.delete_passage(p["id"])
 
 
@@ -78,7 +90,8 @@ def refill(client, model: str) -> dict:
         if profile is None:
             return {"error": "no learner profile"}
         concepts = learner._cache["concepts"]
-        _prune(profile, concepts)
+        stories = _story_profile()
+        _prune(profile, concepts, stories)
         have = {s["japanese"] for s in db.sentences()}
         deck = [r for r in _deck_sentences(profile, concepts) if r["japanese"] not in have]
         db.add_sentences(deck)
@@ -97,20 +110,26 @@ def refill(client, model: str) -> dict:
                                                   concepts, log=db.log_generation, judge=judge)
                 db.add_sentences(rows)
                 done["sentences"] += len(rows)
-            draft = content.claude_json(client, model, system, content.PASSAGE_SCHEMA)
+            draft = content.claude_json(client, model, content.system_prompt(stories, concepts),
+                                        content.PASSAGE_SCHEMA)
             pool_size = cfg["passage_items"] * cfg["passage_pool_factor"]
-            offset = 0
-            while len(db.unused_passages("daily")) < cfg["passages_in_stock"]:
+            offset, tries = 0, 0
+            # a story that keeps failing validation must not loop forever: two tries per slot
+            while len(_cued_passages()) < cfg["passages_in_stock"] and tries < 2 * cfg["passages_in_stock"]:
+                tries += 1
                 # each passage draws on the next stretch of the schedule, so a week's stock varies
                 pool = (order[offset:] + order[:offset])[:pool_size]
                 offset = (offset + cfg["passage_items"]) % max(len(order), 1)
-                p = content.generate_passage(draft, profile, pool, cfg, concepts,
+                p = content.generate_passage(draft, stories, pool, cfg, concepts,
                                              avoid_titles=db.recent_passage_titles(), log=db.log_generation,
                                              judge=judge)
                 if p is None:
                     continue
                 db.add_passage("daily", p)
                 done["passages"] += 1
+            for old in db.unused_passages("daily"):     # stories from before cues: replaced now
+                if not content.has_cues(old):
+                    db.delete_passage(old["id"])
         except Exception as e:                  # no network, no credits: what's in stock still works
             done["error"] = str(e)[:300]
         return done
@@ -161,8 +180,9 @@ def new_session(kind: str = "daily") -> dict:
     warning = learner.prepare_session()["warning"]
     profile, concepts = learner.eligible(), learner._cache["concepts"]
     passage = None
-    for p in db.unused_passages(kind):
-        if content.check_lines([l["japanese"] for l in p["lines"]], profile, concepts).valid:
+    stories = _story_profile()
+    for p in sorted(db.unused_passages(kind), key=lambda p: not content.has_cues(p)):   # cued first
+        if content.check_lines([l["japanese"] for l in p["lines"]], stories, concepts).valid:
             passage = p
             break
     queue = _warmup_queue(profile, concepts, cfg) if kind == "daily" else []

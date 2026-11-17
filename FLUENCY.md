@@ -11,8 +11,8 @@ Every threshold and constant lives in [content/fluency.yaml](content/fluency.yam
 ## The daily session (about 10 minutes)
 
 1. **Warm-up, 2 min** (`warmup_s`). An English cue; you say the Japanese sentence aloud and press →. The model appears with furigana and is spoken; you mark *got it* (1) or *missed* (2). Recording runs from the cue to your keypress, up to `warmup_response_s`.
-2. **Plan, 1 min** (`plan_s`). Today's story, 4 to 6 sentences, shown with furigana and played once. This is the only planning time.
-3. **Tell it**, to the first listener (`listeners`), in your own words, without the text, within the time limit. Recording stops at the limit, in the browser and again on the server.
+2. **Plan, 1 min** (`plan_s`). Today's story, 4 to 6 sentences, shown with furigana and played once, each line with a short English note. This is the only planning time.
+3. **Tell it**, to the first listener (`listeners`), in your own words, from the notes alone (the Japanese is hidden), within the time limit. The notes carry *what* to say, so the effort goes into saying it fluently rather than remembering the story. Recording stops at the limit, in the browser and again on the server.
 4. **Feedback, once** (below): your first telling with its pauses marked, and at most two things to fix.
 5. **Tell it again, twice**, to new listeners, with 75% and then 50% of the first time (`delivery_ratios`, 4/3/2-style).
 6. **Summary.** Telling 1 against 3: mid-clause pauses per minute, articulation rate, time used. These are labelled as practice gains: progress is judged on unseen stories (coming: probes).
@@ -53,7 +53,7 @@ Code: [server/fluency/eligibility.py](server/fluency/eligibility.py), with the e
 The LLM is never on a session's critical path. A background refill (after start-up and after each session) keeps a stock of **retell stories** (`passages_in_stock`, 7) and **warm-up sentences**. A session only takes from the stock, so it runs with no network. When fewer than `stock_warning_below` stories are left, Home says so.
 
 - **Warm-up sentences** come first from your own Core 2000 cards: the card's example sentence, when every word and pattern in it is known. Few qualify yet (most use words you haven't learned), so the rest are generated: short sentences for the items next in your speaking schedule.
-- **Stories** are short monologues about one everyday event, built around a few items (`passage_items`) chosen from a larger pool of weak ones (`passage_pool_factor`) so they fit together.
+- **Stories** are short monologues about one everyday event, built around a few items (`passage_items`) chosen from a larger pool of weak speaking items (`passage_pool_factor`) so they fit together. Their vocabulary is the wider set roleplay reads from (any graduated Anki card, `roleplay_word_*`), not only the strict speaking set: a story is read and heard before it's told, so recognition is enough for its other words, and the strict set alone (~216 words) made thin stories. Each line carries a cue: an outline note of 2 to 5 English words, not a translation.
 
 **The validation gate.** Every generated line is tokenized with UniDic. Each content word must be an eligible word, a name in the cast, or a number; each detected grammar pattern an eligible grammar point; plain forms count as grammar, so the polite register is enforced too. A failing draft goes back with its specific problems for a minimal rewrite (`max_repair_attempts`), then is regenerated (`max_regenerations`), then dropped. The prompt lists each word's meaning so homophones aren't swapped (返る for 帰る).
 
