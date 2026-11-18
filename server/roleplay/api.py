@@ -341,7 +341,8 @@ def export_saved():
     rows = db.saved_words(True)
     buf = io.StringIO()
     w = csv.writer(buf, delimiter="\t", lineterminator="\n")
-    buf.write("#separator:tab\n#html:false\n#columns:Word\tReading\tMeaning\tSentence\n")
+    buf.write("#separator:tab\n#html:false\n#deck:" + config.load()["anki_saved_deck"]
+              + "\n#columns:Word\tReading\tMeaning\tSentence\n")
     for r in rows:
         w.writerow([r["word"], r["reading"] or "", r["meaning"] or "", r["sentence"] or ""])
     db.mark_exported([r["id"] for r in rows])

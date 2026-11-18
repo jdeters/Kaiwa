@@ -80,7 +80,7 @@ Reading needs recognition, not the instant retrieval speaking needs, so roleplay
 
 ## Saved words, for Anki
 
-The word pop-up has **Save**. Saved words wait on the Progress page, and **Download for Anki** gives a tab-separated file Anki imports (File → Import): word, reading, meaning, and the sentence it came from. The note says to send saved words to Anki instead of keeping a separate review queue. Kaiwa never writes to Anki (a test fails if any AnkiConnect write appears), so the import file is how they get there. There's no review queue of its own.
+The word pop-up has **Save**. Saved words wait on the Progress page, and **Download for Anki** gives a tab-separated file Anki imports (File → Import) into its own `Kaiwa` deck (`anki_saved_deck`; give it a small daily new-card limit): word, reading, meaning, and the sentence it came from. The note says to send saved words to Anki instead of keeping a separate review queue. Kaiwa never writes to Anki (a test fails if any AnkiConnect write appears), so the import file is how they get there. There's no review queue of its own.
 
 ## The reading and writing check (every 14 days)
 

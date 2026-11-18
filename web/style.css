@@ -643,3 +643,18 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .rp-verdict button { border: 1px solid var(--border); background: var(--panel); border-radius: 6px; font-size: .72rem;
                      padding: 1px 7px; margin-left: 3px; }
 .rd-kanjibar { margin: 6px 0; }
+
+/* ---------------------------------------------------------------- the week (week.js) */
+.week-card:empty { display: none; }
+.week-card { margin-top: 20px; padding: 16px 20px; border-radius: var(--radius);
+  background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow); }
+.week-card h3 { margin: 0 0 6px; font-size: 1.05rem; }
+.wk-steps { margin: 4px 0 8px 1.2em; padding: 0; line-height: 1.6; }
+.wk-chip { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--accent-soft);
+  font-size: .85rem; margin: 2px 2px 0 0; }
+.wk-chip.ok { background: #e6f4ea; }
+.wk-warn { background: var(--amber-soft); padding: 6px 10px; border-radius: 8px; }
+.wk-teacher { display: inline-flex; gap: 6px; margin-left: 6px; flex-wrap: wrap; }
+.wk-teacher button { font-size: .75rem; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--panel); color: var(--sub); cursor: pointer; }
+.wk-teacher button.on { background: var(--accent-soft); color: var(--ink); border-color: var(--accent); }

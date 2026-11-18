@@ -191,7 +191,9 @@ const rpKinds = marks => marks.map(m => `<li>${m.start == null ? "Somewhere: " :
 /* revealed corrections; with mid, each asks whether it was a real mistake
    (how often the checker is right is one of the plan's open questions) */
 function rpAnswers(list, mid) {
-  return list.map(e => `<div class="fixline">${icon("pencil")} <span class="wrong">${esc(e.wrong)}</span> → ` +
+  // when your teacher often disagreed with Kaiwa, corrections are shown as suggestions (Part 3)
+  const sug = typeof wkState !== "undefined" && wkState?.teacher?.suggestions;
+  return list.map(e => `<div class="fixline">${icon("pencil")} ${sug ? `<small class="sub">Suggestion:</small> ` : ""}<span class="wrong">${esc(e.wrong)}</span> → ` +
     `<span class="right">${esc(e.right)}</span> <small class="sub">${esc(e.label)}</small>` +
     `<br><span class="why">${esc(e.explanation || "")}</span>` +
     (mid ? ` <span class="rp-verdict" data-m="${mid}" data-a="${e.attempt}" data-i="${e.index}">Right?` +

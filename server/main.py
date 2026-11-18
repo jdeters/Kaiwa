@@ -20,6 +20,7 @@ from .fluency import api as fluency_api
 from .learner import anki
 from .learner import service as learner
 from .roleplay import api as roleplay_api
+from . import week_api
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB = os.path.join(ROOT, "web")
@@ -35,6 +36,7 @@ async def lifespan(_app):
 app = FastAPI(title="Kaiwa", lifespan=lifespan)
 app.include_router(fluency_api.router)
 app.include_router(roleplay_api.router)
+app.include_router(week_api.router)
 db.init()
 backup.start_scheduler()
 threading.Thread(target=stt.warm, daemon=True).start()  # load whisper before the first delivery

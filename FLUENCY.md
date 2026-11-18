@@ -4,7 +4,7 @@ Kaiwa is for **speaking fluency**: making Japanese you already know come out fas
 
 The design follows the research summary "Speaking fluency app: evidence-based design principles" (the North Star), through the architecture plan [Kaiwa: architecture plan for the North Star](https://claude.ai/artifact/H154ErDaagEhP8rwLdNHCZ). Its core: short, repeated, timed speaking on known material, scored from audio timing, with progress judged only on unseen material.
 
-Reading and writing have their own mode, typed roleplay: see [ROLEPLAY.md](ROLEPLAY.md).
+Reading and writing have their own mode, typed roleplay: see [ROLEPLAY.md](ROLEPLAY.md). How the two fit into a week around class: [WEEK.md](WEEK.md).
 
 Every threshold and constant lives in [content/fluency.yaml](content/fluency.yaml). Override any of them in `data/fluency.yaml`.
 

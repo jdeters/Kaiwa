@@ -613,6 +613,12 @@ def get_roleplay_message(mid: int) -> dict | None:
     return _rp_message(r) if r else None
 
 
+def roleplay_messages_since(ts: float) -> list:
+    """Every roleplay message from `ts` on, oldest first."""
+    with _conn() as c:
+        return [_rp_message(r) for r in c.execute("SELECT * FROM roleplay_messages WHERE ts>=? ORDER BY id", (ts,))]
+
+
 def roleplay_messages(session_id: int) -> list:
     """Oldest first."""
     with _conn() as c:

@@ -32,6 +32,11 @@ def card_tier(card: dict) -> str:
     return "established" if card["interval"] >= 21 else "familiar"
 
 
+def due_count(url: str = DEFAULT_URL) -> int:
+    """Cards due for review today, across every deck (read-only: findCards)."""
+    return len(call("findCards", url, query="is:due"))
+
+
 def deck_cards(deck: str, url: str = DEFAULT_URL) -> list:
     """cardsInfo for every card in `deck` and its subdecks."""
     ids = call("findCards", url, query=f'deck:"{deck}"')

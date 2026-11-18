@@ -3,7 +3,7 @@
 A daily ~10-minute speaking session that makes the Japanese you've already
 learned (from Anki and your textbook) come out faster and more smoothly. It
 follows the research on fluency development: short, repeated, timed speaking
-on fully known material, scored from audio timing. How and why: [FLUENCY.md](FLUENCY.md).
+on fully known material, scored from audio timing. How and why: [FLUENCY.md](FLUENCY.md); reading and writing: [ROLEPLAY.md](ROLEPLAY.md); the week around class: [WEEK.md](WEEK.md).
 
 - **Warm-up (2 min)**: an English cue, you say the Japanese aloud, then hear and
   see the model and mark yourself. Each word and grammar point gets its own

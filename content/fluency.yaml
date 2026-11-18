@@ -154,3 +154,11 @@ writing_probe_max_errors: 10    # the check marks up to this many in a writing c
 # in the speaking warm-up (after what's due) for this many days. Only words
 # already in the speaking set; their FSRS ratings come from the warm-up alone.
 warmup_roleplay_errors_days: 14
+
+# --- The weekly routine ("Part 3: Weekly routine"; server/week.py) -------------
+# The class day is a setting (Settings → Your week). Friday and Sunday are
+# Anki-only days. The note's schedule and thresholds are untested design.
+anki_review_cap: 80             # daily Anki reviews: past this, pause importing saved words first
+anki_saved_deck: "Kaiwa"        # saved words import into their own deck (set a small daily new-card limit on it in Anki)
+teacher_min_checked: 10         # corrections your teacher checked before trust is judged…
+teacher_disagree_max: 0.2       # …and the disagreement rate at which corrections show as suggestions

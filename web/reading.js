@@ -22,7 +22,10 @@ $("#st-furigana").addEventListener("change", e => {
 async function rdHome() {
   const s = await api.get("/api/roleplay/probes").catch(() => null);
   if (!s) return;
-  const st = s.status, due = [st.reading.due && st.stock > 0 && "reading", st.writing.due && "writing"].filter(Boolean);
+  const st = s.status;
+  const wk = typeof wkState !== "undefined" ? wkState : null;
+  const allowed = !wk || wk.class_weekday == null || wk.check === "reading";   // the weekly plan alternates checks
+  const due = !allowed ? [] : [st.reading.due && st.stock > 0 && "reading", st.writing.due && "writing"].filter(Boolean);
   $("#card-rwcheck").classList.toggle("hidden", !due.length);
   $("#rwcheck-text").textContent = due.length === 2
     ? "Due now: read an unseen story against the clock and answer a few questions, then write for 5 minutes on your own. About 10 minutes."
@@ -262,6 +265,8 @@ async function rdProgress() {
     </table>` : ""}
     <p class="sub"><b>Typed roleplay's own accuracy.</b> Corrections you judged: ${c.corrections_judged}
       ${c.corrections_judged ? `(${pct(c.corrections_right)} right)` : "(say yes or no under a revealed correction)"} ·
+      ${wkState?.teacher?.checked ? `your teacher disagreed with ${wkState.teacher.disagreed} of ${wkState.teacher.checked}
+        (${pct(wkState.teacher.rate)})${wkState.teacher.suggestions ? ", so corrections show as suggestions" : ""} ·` : ""}
       partner lines: ${c.partner_lines}, first draft accepted ${pct(c.partner_first_draft)}, flagged by the editor
       ${pct(c.partner_editor_flagged)}, fallback lines ${pct(c.partner_salvaged)} · replies marked ${pct(c.marked_rate)},
       with a hint ${pct(c.hint_rate)}.</p>
