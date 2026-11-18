@@ -103,10 +103,26 @@ def feedback(sid: int):                 # sync: the first call asks Claude
         return JSONResponse({"error": str(e)}, status_code=409)
 
 
+@router.post("/sessions/{sid}/turn")
+def turn(sid: int, idx: int = Form(...), prompt_end: float = Form(...), audio: UploadFile = File(...)):
+    """One spoken answer in a guided role-play."""
+    try:
+        return service.turn(sid, idx, prompt_end, audio.file.read())
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+
+
+@router.get("/task")
+def task():
+    """Today's task type (retell or role-play) and how long its block lasts."""
+    return service.task_today()
+
+
 @router.get("/sessions/{sid}/clip")
-def clip(sid: int, start: float, end: float):
-    """The learner's own words from telling 1 (only while the session lasts)."""
-    wav = service.feedback_clip(sid, start, end)
+def clip(sid: int, start: float, end: float, turn: int | None = None):
+    """The learner's own words from telling 1, or one answer of role-play run 1
+    (only while the session lasts)."""
+    wav = service.feedback_clip(sid, start, end, turn)
     if wav is None:
         return JSONResponse({"error": "that recording is gone"}, status_code=404)
     return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})

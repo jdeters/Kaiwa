@@ -341,6 +341,93 @@ def generate_passage(draft, profile: Profile, pool: list, cfg: dict, concepts: d
     return None
 
 
+# ------------------------------------------------------------------ guided role-plays
+
+SCENARIO_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"}, "setting": {"type": "string"}, "partner": {"type": "string"},
+        "you": {"type": "string"}, "goal": {"type": "string"},
+        "turns": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"partner": {"type": "string"}, "reading": {"type": "string"},
+                           "english": {"type": "string"}, "cue": {"type": "string"},
+                           "answer": {"type": "string"}, "answer_english": {"type": "string"}},
+            "required": ["partner", "reading", "english", "cue", "answer", "answer_english"],
+            "additionalProperties": False}},
+    },
+    "required": ["title", "setting", "partner", "you", "goal", "turns"],
+    "additionalProperties": False,
+}
+
+ROLEPLAY_TURNS = (4, 6)
+
+
+def scenario_request(pool: list, need: int, avoid_titles: list = ()) -> str:
+    avoid = ("\nDon't repeat these recent situations: " + "; ".join(t for t in avoid_titles if t)) if avoid_titles else ""
+    return (
+        "Write a short guided role-play for speaking practice: an everyday situation with a clear goal and a "
+        "fixed outcome (ordering, buying, asking the way, making plans…). The partner speaks first and leads; "
+        f"the learner answers each partner line with one short sentence. {ROLEPLAY_TURNS[0]} to "
+        f"{ROLEPLAY_TURNS[1]} turns. The outcome is fixed by the goal, so the partner's lines make sense "
+        "whatever exact words the learner uses." + avoid + "\n\n"
+        f"Build the learner's answers around {min(need, len(pool))} of these items, the ones that fit one "
+        "situation, used naturally:\n" + "\n".join(_item_line(t) for t in pool) + "\n\n"
+        "Return JSON: title, setting, partner, you (English: the place, the partner's role, the learner's role); "
+        "goal (English, one sentence: what the learner must get done, with the specifics, e.g. 'Order two "
+        "coffees and a cake, and ask the total'); turns [{partner (the partner's Japanese line), reading, english, "
+        "cue (2 to 5 English words: what the learner says next, not a translation: 'two coffees, one cake'), "
+        "answer (a natural model answer in Japanese), answer_english}]. Polite です／ます style, no names.")
+
+
+def generate_scenario(draft, profile: Profile, pool: list, cfg: dict, concepts: dict,
+                      avoid_titles: list = (), log=None, judge=None) -> dict | None:
+    """A guided role-play, scripted and checked ahead of time like a story:
+    every partner line and model answer passes the validator, the answers use
+    the pool's items, every turn has a cue, and the whole exchange passes the
+    native-editor check (judge) read as a conversation. Returns
+    {title, lines: turns, items, meta: goal card, status} or None."""
+    need = cfg["passage_items"]
+    request = scenario_request(pool, need, avoid_titles)
+    failures, drafts = [], 0
+    for regen in range(cfg["max_regenerations"] + 1):
+        messages = [{"role": "user", "content": request}]
+        for attempt in range(cfg["max_repair_attempts"] + 1):
+            out = draft(messages)
+            drafts += 1
+            turns = out.get("turns") or []
+            partner = [t.get("partner", "") for t in turns]
+            answers = [t.get("answer", "") for t in turns]
+            check = check_lines(answers, profile, concepts, pool, need)
+            check.violations = [v.replace("line ", "answer ", 1) for v in check.violations]
+            check.violations += [v.replace("line ", "partner line ", 1)
+                                 for v in check_lines(partner, profile, concepts).violations]
+            check.violations += [f"turn {k + 1}: needs a cue of 2 to 5 English words"
+                                 for k, t in enumerate(turns) if not cue_ok(t.get("cue", ""))]
+            if not ROLEPLAY_TURNS[0] <= len(turns) <= ROLEPLAY_TURNS[1]:
+                check.violations.append(f"needs {ROLEPLAY_TURNS[0]} to {ROLEPLAY_TURNS[1]} turns, not {len(turns)}")
+            if not out.get("goal", "").strip():
+                check.violations.append("needs a goal")
+            if check.valid:                      # read as one conversation: partner, answer, partner…
+                rows = [r for t in turns for r in ((t["partner"], t.get("english", "")),
+                                                   (t["answer"], t.get("answer_english", "")))]
+                bad = judged(judge, rows)
+                check.violations += [f"{'partner line' if k % 2 == 0 else 'answer'} {k // 2 + 1} "
+                                     f"「{rows[k][0]}」: {why}" for k, why in sorted(bad.items())]
+            last = attempt == cfg["max_repair_attempts"]
+            if check.valid and (not check.short or last):
+                status = "partial" if check.short else "ok"
+                _log(log, "scenario", drafts, regen, failures, status)
+                return {"title": out.get("title", ""), "lines": turns, "items": [t["item"] for t in check.used],
+                        "meta": {k: out.get(k, "") for k in ("setting", "partner", "you", "goal")}, "status": status}
+            failures.append({"regen": regen, "draft": attempt, "violations": check.violations,
+                             "short": check.short})
+            messages += [{"role": "assistant", "content": json.dumps(out, ensure_ascii=False)},
+                         {"role": "user", "content": repair_request(check)}]
+    _log(log, "scenario", drafts, cfg["max_regenerations"], failures, "failed")
+    return None
+
+
 def generate_sentences(draft, profile: Profile, pool: list, cfg: dict, concepts: dict, log=None,
                        judge=None) -> list:
     """Warm-up sentences for the pool's items: [{item_id, japanese, reading,

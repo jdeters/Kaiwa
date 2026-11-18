@@ -32,15 +32,35 @@ def _item_order(profile, concepts) -> list:
     return [by_id[i] for i in speaking.queue(list(by_id), db.cards(), datetime.now(timezone.utc).timestamp())]
 
 
+def task_today(cfg: dict | None = None) -> dict:
+    """Today's spoken task: a story to retell or a guided role-play. Auto
+    alternates them in task_block_days blocks from the first practice session,
+    so each stays stable for a stretch; the task_type setting overrides."""
+    cfg = cfg or config.load()
+    choice = db.get_setting("task_type", "auto")
+    if choice in ("retell", "roleplay"):
+        return {"task": choice, "auto": False, "days_left": None}
+    first = db.sessions("daily", 10_000)
+    start = first[-1]["started_at"] if first else time.time()
+    days = int((time.time() - start) // DAY)
+    block = days // cfg["task_block_days"]
+    return {"task": "retell" if block % 2 == 0 else "roleplay", "auto": True,
+            "days_left": cfg["task_block_days"] - days % cfg["task_block_days"]}
+
+
 def stock_status(cfg: dict | None = None) -> dict:
     cfg = cfg or config.load()
+    task = task_today(cfg)["task"]
     passages = len(db.unused_passages("daily"))
+    scenarios = len(db.unused_passages("roleplay"))
     items_ready = len({s["item_id"] for s in db.sentences()})
+    have, what = (passages, "stories") if task == "retell" else (scenarios, "role-plays")
     warning = None
-    if passages < cfg["stock_warning_below"]:
-        warning = (f"Only {passages} daily message{'s' if passages != 1 else ''} left in stock. "
+    if have < cfg["stock_warning_below"]:
+        warning = (f"Only {have} {what} left in stock. "
                    "New ones are made in the background when Claude is reachable.")
-    return {"passages": passages, "sentence_items": items_ready, "warning": warning}
+    return {"passages": passages, "scenarios": scenarios, "sentence_items": items_ready, "task": task,
+            "warning": warning}
 
 
 def _story_profile():
@@ -143,6 +163,20 @@ def refill(client, model: str) -> dict:
                 if p is not None:
                     db.add_passage("probe", p)
                     done["probes"] = done.get("probes", 0) + 1
+            # guided role-plays: scripted and checked ahead of time, like stories
+            draft = content.claude_json(client, model, content.system_prompt(stories, concepts),
+                                        content.SCENARIO_SCHEMA)
+            tries = 0
+            while len(db.unused_passages("roleplay")) < cfg["scenarios_in_stock"] and tries < 2 * cfg["scenarios_in_stock"]:
+                tries += 1
+                pool = (order[offset:] + order[:offset])[:pool_size]
+                offset = (offset + cfg["passage_items"]) % max(len(order), 1)
+                sc = content.generate_scenario(draft, stories, pool, cfg, concepts,
+                                               avoid_titles=db.recent_passage_titles(), log=db.log_generation,
+                                               judge=judge)
+                if sc is not None:
+                    db.add_passage("roleplay", sc)
+                    done["scenarios"] = done.get("scenarios", 0) + 1
         except Exception as e:                  # no network, no credits: what's in stock still works
             done["error"] = str(e)[:300]
         return done
@@ -192,12 +226,22 @@ def new_session(kind: str = "daily") -> dict:
     cfg = config.load()
     warning = learner.prepare_session()["warning"]
     profile, concepts = learner.eligible(), learner._cache["concepts"]
-    passage = None
+    passage, task = None, task_today(cfg)["task"] if kind == "daily" else "retell"
     stories = _story_profile()
-    for p in sorted(db.unused_passages(kind), key=lambda p: not content.has_cues(p)):   # cued first
-        if content.check_lines([l["japanese"] for l in p["lines"]], stories, concepts).valid:
-            passage = p
-            break
+    if task == "roleplay":
+        for p in db.unused_passages("roleplay"):
+            texts = [t["partner"] for t in p["lines"]] + [t["answer"] for t in p["lines"]]
+            if content.check_lines(texts, stories, concepts).valid:
+                passage = p
+                break
+        if passage is None:
+            task = "retell"                     # no role-play in stock: a story today instead
+            warning = (warning + " " if warning else "") + "No role-play in stock yet, so today is a story."
+    if task == "retell":
+        for p in sorted(db.unused_passages(kind), key=lambda p: not content.has_cues(p)):   # cued first
+            if content.check_lines([l["japanese"] for l in p["lines"]], stories, concepts).valid:
+                passage = p
+                break
     queue = _warmup_queue(profile, concepts, cfg) if kind == "daily" else []
     if kind == "daily":
         st = session.start(session.PHASES, 3)
@@ -211,10 +255,11 @@ def new_session(kind: str = "daily") -> dict:
                              drop=("plan", "deliver", "feedback", "baseline"))
     if not stt.available():
         st = session.degrade(st, "asr", "speech recognition unavailable: timing only, no transcripts")
-    limit = first_limit(cfg) if kind == "daily" else None
-    plan = {"warmup": queue, "passage": passage, "listeners": cfg["listeners"], "warning": warning,
+    limit = first_limit(cfg) if kind == "daily" and task == "retell" else None
+    plan = {"task": task, "warmup": queue, "passage": passage, "listeners": cfg["listeners"], "warning": warning,
             "tts": tts.voicevox_up() or tts.engine_up("aivis")}
     sid = db.create_session(kind, passage and passage["id"], limit, st.to_dict(), plan)
+    _sweep_tmp(sid)
     if passage:
         db.passage_used(passage["id"])
     if st.finished:
@@ -224,10 +269,15 @@ def new_session(kind: str = "daily") -> dict:
 
 def _public_plan(plan: dict) -> dict:
     p = plan.get("passage")
-    return {**plan,
-            "warmup": [{**w, "tokens": ruby(w["answer"], w.get("reading"))} for w in plan["warmup"]],
-            "passage": p and {"title": p["title"],
-                              "lines": [{**l, "tokens": ruby(l["japanese"], l.get("reading"))} for l in p["lines"]]}}
+    if p and plan.get("task") == "roleplay":
+        p = {"title": p["title"], "meta": p.get("meta"),
+             "turns": [{**t, "tokens": ruby(t["partner"], t.get("reading")), "answer_tokens": ruby(t["answer"])}
+                       for t in p["lines"]]}
+    elif p:
+        p = {"title": p["title"],
+             "lines": [{**l, "tokens": ruby(l["japanese"], l.get("reading"))} for l in p["lines"]]}
+    return {**plan, "warmup": [{**w, "tokens": ruby(w["answer"], w.get("reading"))} for w in plan["warmup"]],
+            "passage": p}
 
 
 def view(sid: int) -> dict | None:
@@ -239,10 +289,14 @@ def view(sid: int) -> dict | None:
     return {"session_id": sid, "kind": row["kind"], "state": row["state"], "plan": _public_plan(row["plan"]),
             "summary": row["summary"], "delivery_limit": session.delivery_limit(st, row["first_limit_s"], cfg),
             "stock": stock_status(cfg),
-            "config": {k: cfg[k] for k in ("warmup_s", "warmup_response_s", "plan_s", "delivery_ratios")}}
+            "config": {k: cfg[k] for k in ("warmup_s", "warmup_response_s", "plan_s", "delivery_ratios",
+                                           "roleplay_answer_s")}}
 
 
 def act(sid: int, action: str) -> dict:
+    row = db.get_session(sid)
+    if row["plan"].get("task") == "roleplay" and row["state"]["phase"] == "deliver" and action == "complete":
+        _close_run(sid, row["state"]["delivered"] + 1)
     with _lock:
         row = db.get_session(sid)
         st = session.advance(session.SessionState.from_dict(row["state"]), action)
@@ -256,7 +310,7 @@ def _summary(sid: int, outcome: str) -> dict:
     ds = db.deliveries(sid)
     rs = db.reviews(sid)
     keys = ("mid_clause_pauses_per_min", "articulation_rate", "speech_rate", "pauses_per_min",
-            "mean_length_of_run")
+            "mean_length_of_run", "median_latency_ms")
     return {"outcome": outcome,
             "deliveries": [{"n": d["n"], "limit_s": d["limit_s"], **{k: d["metrics"].get(k) for k in keys},
                             "filled": d["metrics"].get("filled")} for d in ds],
@@ -278,8 +332,9 @@ def _finalize(sid: int):
         db.set_settings({"first_delivery_s": after})
         summary["first_delivery_s"] = {"before": before, "after": after}
     db.update_session(sid, summary=summary, ended=True)
-    if os.path.exists(_tmp_audio(sid)):        # the session's audio goes with it
-        os.remove(_tmp_audio(sid))
+    for path in [_tmp_audio(sid)] + [_tmp_turn(sid, k) for k in range(content.ROLEPLAY_TURNS[1])]:
+        if os.path.exists(path):                # the session's audio goes with it
+            os.remove(path)
 
 
 # ------------------------------------------------------------------ responses
@@ -372,6 +427,8 @@ def feedback_view(sid: int, client, model: str) -> dict:
     row, d = db.get_session(sid), _first_delivery(sid)
     if d is None:
         raise ValueError("no first telling yet")
+    if row["plan"].get("task") == "roleplay":
+        return _roleplay_feedback(sid, row, d, client, model, cfg)
     lines = row["plan"]["passage"]["lines"]
     saved = db.get_feedback(d["id"])
     if saved is None:
@@ -399,11 +456,13 @@ def feedback_view(sid: int, client, model: str) -> dict:
             "speaking_time_s": m.get("speaking_time_s")}
 
 
-def feedback_clip(sid: int, start: float, end: float) -> bytes | None:
-    """The learner's own words from telling 1, while the session lasts."""
-    if not os.path.exists(_tmp_audio(sid)):
+def feedback_clip(sid: int, start: float, end: float, turn: int | None = None) -> bytes | None:
+    """The learner's own words from telling 1 (or one answer of role-play run
+    1), while the session lasts."""
+    path = _tmp_audio(sid) if turn is None else _tmp_turn(sid, turn)
+    if not os.path.exists(path):
         return None
-    with open(_tmp_audio(sid), "rb") as f:
+    with open(path, "rb") as f:
         return stt.cut(f.read(), start, end)
 
 
@@ -574,3 +633,110 @@ def calibration_report(cfg: dict | None = None) -> dict:
     out["pauses_trusted"] = enough and all(v is not None and v >= bar for v in (out["precision"], out["recall"]))
     out["location_trusted"] = enough and out["location_agreement"] is not None and out["location_agreement"] >= bar
     return out
+
+
+# ------------------------------------------------------------------ guided role-plays
+
+def _sweep_tmp(keep_sid: int):
+    """A new session starts: audio left by sessions that were never finished
+    goes (recordings are kept only while their session lasts)."""
+    if os.path.isdir(TMP):
+        for name in os.listdir(TMP):
+            if not name.startswith(f"{keep_sid}-"):
+                os.remove(os.path.join(TMP, name))
+
+
+def _tmp_turn(sid: int, idx: int) -> str:
+    return os.path.join(TMP, f"{sid}-t{idx}.wav")
+
+
+def turn(sid: int, idx: int, prompt_end: float, audio: bytes) -> dict:
+    """One spoken answer in a role-play run: response time (end of the
+    partner's line to your first sound) and the answer's fluency measures."""
+    cfg = config.load()
+    row = db.get_session(sid)
+    st = session.SessionState.from_dict(row["state"])
+    if row["plan"].get("task") != "roleplay" or st.phase != "deliver":
+        raise ValueError(f"not in a role-play run (phase {st.phase})")
+    if not 0 <= idx < len(row["plan"]["passage"]["lines"]):
+        raise ValueError("no such turn")
+    run = st.delivered + 1
+    audio = stt.clip(audio, cfg["roleplay_answer_s"])
+    try:
+        heard = stt.transcribe_delivery(audio, cfg["pause_min_ms"])
+    except Exception:                            # no transcript: timing from VAD alone
+        heard = {"segments": stt.speech_segments(audio, cfg["pause_min_ms"]), "words": [], "text": "",
+                 "confidence": None}
+    m = metrics.delivery_metrics(heard["segments"], heard["words"], None, cfg["pause_min_ms"])
+    m["words"] = heard["words"]
+    latency = round(heard["segments"][0][0] * 1000) if heard["segments"] else None
+    if run == 1:                                 # kept for replaying clips in feedback, until the session ends
+        os.makedirs(TMP, exist_ok=True)
+        with open(_tmp_turn(sid, idx), "wb") as f:
+            f.write(audio)
+    db.add_turn(sid, run, idx, latency, heard["text"], heard["confidence"], m)
+    return {"run": run, "idx": idx, "latency_ms": latency, "transcript": heard["text"]}
+
+
+def _close_run(sid: int, run: int):
+    """A run is over: its answers become one delivery row, measured together
+    (pauses and morae summed over the answers, the median response time)."""
+    if any(d["n"] == run for d in db.deliveries(sid)):
+        return
+    ts = db.turns(sid, run)
+    speak = sum(t["metrics"].get("speaking_time_s") or 0 for t in ts)
+    span = sum(t["metrics"].get("span_s") or 0 for t in ts)
+    pauses = sum(t["metrics"].get("pause_count") or 0 for t in ts)
+    morae = [t["metrics"].get("morae") for t in ts if t["metrics"].get("morae") is not None]
+    mids = [t["metrics"]["mid_clause_pauses_per_min"] * t["metrics"]["span_s"] / 60 for t in ts
+            if t["metrics"].get("mid_clause_pauses_per_min") is not None and t["metrics"].get("span_s")]
+    lat = sorted(t["latency_ms"] for t in ts if t["latency_ms"] is not None)
+    minutes = span / 60 if span else None
+    m = {"speaking_time_s": round(speak, 3), "span_s": round(span, 3), "pause_count": pauses,
+         "pauses_per_min": round(pauses / minutes, 2) if minutes else None,
+         "mid_clause_pauses_per_min": round(sum(mids) / minutes, 2) if minutes and mids else None,
+         "morae": sum(morae) if morae else None,
+         "articulation_rate": round(sum(morae) / speak, 3) if morae and speak else None,
+         "speech_rate": round(sum(morae) / span, 3) if morae and span else None,
+         "median_latency_ms": lat[len(lat) // 2] if lat else None,
+         "answers": len(ts), "unanswered": sum(1 for t in ts if t["latency_ms"] is None),
+         "filled": None, "words": [w for t in ts for w in t["metrics"].get("words") or []], "pauses": []}
+    conf = [t["asr_confidence"] for t in ts if t["asr_confidence"] is not None]
+    db.add_delivery(sid, run, None, None, " / ".join(t["transcript"] or "…" for t in ts),
+                    round(sum(conf) / len(conf), 3) if conf else None, m)
+
+
+def _roleplay_feedback(sid: int, row: dict, d: dict, client, model: str, cfg: dict) -> dict:
+    """Feedback after run 1: each of your answers against its turn's model
+    answer, at most feedback_targets targets, prompt first, model after."""
+    turns = row["plan"]["passage"]["lines"]
+    answers = {t["idx"]: t for t in db.turns(sid, 1)}
+    models = [{"japanese": t["answer"], "english": t.get("answer_english", "")} for t in turns]
+    said = " / ".join((answers.get(k) or {}).get("transcript") or "…" for k in range(len(turns)))
+    saved = db.get_feedback(d["id"])
+    if saved is None:
+        try:
+            draft = content.claude_json(client, model, feedback.ROLEPLAY_SYSTEM, feedback.SCHEMA)
+            result = feedback.choose(draft, models, said, d["asr_confidence"], cfg,
+                                     context=[t["partner"] for t in turns])
+        except Exception as e:                   # no network, no credits: timing only
+            result = {"status": "llm_down", "targets": [], "error": str(e)[:200]}
+        db.add_feedback(d["id"], result)
+        saved = db.get_feedback(d["id"])
+    result = saved["result"]
+    trusted = result["status"] != "unsure"
+    targets = []
+    for t in result["targets"]:
+        a = answers.get(t["line"]) or {}
+        span = feedback.locate(t["said"], a.get("metrics", {}).get("words") or [])
+        turn_ = turns[t["line"]]
+        targets.append({**t, "model": turn_["answer"], "model_tokens": ruby(turn_["answer"]),
+                        "english": turn_.get("answer_english", ""), "turn": t["line"],
+                        "clip": {"start": span[0], "end": span[1]} if span else None})
+    return {"status": result["status"], "targets": targets, "words": [], "pauses": [],
+            "turns": [{"partner": turns[k]["partner"], "partner_tokens": ruby(turns[k]["partner"], turns[k].get("reading")),
+                       "said": (answers.get(k) or {}).get("transcript") if trusted else None,
+                       "latency_ms": (answers.get(k) or {}).get("latency_ms")} for k in range(len(turns))],
+            "median_latency_ms": d["metrics"].get("median_latency_ms"),
+            "mid_clause_pauses_per_min": d["metrics"].get("mid_clause_pauses_per_min"),
+            "pause_count": d["metrics"].get("pause_count"), "speaking_time_s": d["metrics"].get("speaking_time_s")}

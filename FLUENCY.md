@@ -21,6 +21,23 @@ Every threshold and constant lives in [content/fluency.yaml](content/fluency.yam
 
 **Any part can be skipped, and the session ended, at any time.**
 
+## Two task types: stories and guided role-plays
+
+Daily practice alternates two spoken task types in blocks of `task_block_days` (14), so each stays stable for a stretch: whether practice on monologues carries over into conversation is unproven, so both are practised. Settings → Speaking practice can fix one instead. Home says which it is today and for how many more days.
+
+**A guided role-play** has the same shape as a story day:
+
+1. **Warm-up**, the same.
+2. **The goal card, 1 min:** the situation, who they are, who you are, the outcome to reach ("Agree to meet at the station on Saturday at 3"), and a short note for each of your turns. This is the only planning time.
+3. **Run 1:** the partner speaks first (VOICEVOX, with the text and furigana); you answer aloud and press →. Recording runs from the end of their line until → or `roleplay_answer_s` (15 s), so **response time**, the end of their line to your first sound, is measured on every turn.
+4. **Feedback**, as for stories: each of your answers against that turn's model answer, at most two targets, prompt first, then the model.
+5. **Runs 2 and 3:** the same scenario again (task repetition, Bygate 2001).
+6. **Summary:** median response time, mid-clause pauses and articulation rate per run.
+
+**The partner's lines are scripted ahead of time,** not generated live. A guided role-play has a fixed outcome, so the partner's lines make sense whatever exact words you use, and so they can be written, validated and checked by the native editor in advance, like stories (`scenarios_in_stock`). Every partner line and model answer passes the validation gate; the answers are built around weak speaking items; the editor reads the whole exchange as one conversation. A session never waits on Claude. Without a role-play in stock, the day falls back to a story.
+
+This is separate from the typed roleplay mode, which is a tool for learning (reading and writing), not for fluency.
+
 ## Known material: the entry gate
 
 Fluency material has to be known well, not just seen. A word or grammar point is **eligible** (allowed in anything the app generates) when:
@@ -153,8 +170,8 @@ A session always finishes. Each failure is noted in the session record and shown
 
 ## Data
 
-SQLite (`data/kaiwa.db`): speaking cards, sentences, passages (daily and probe), sessions (daily and probe), warm-up reviews, deliveries (an English baseline is a delivery with `language: en`), feedback, calibration marks, generation log. A database from before this design is archived on first start (`kaiwa-archive-YYYYMMDD.db`), keeping your name and settings.
+SQLite (`data/kaiwa.db`): speaking cards, sentences, passages (daily and probe stories, role-play scenarios with their goal card in `meta`), turns (each role-play answer), sessions (daily and probe), warm-up reviews, deliveries (an English baseline is a delivery with `language: en`), feedback, calibration marks, generation log. A database from before this design is archived on first start (`kaiwa-archive-YYYYMMDD.db`), keeping your name and settings.
 
 ## Coming next
 
-From the plan: **guided role-play** as a second spoken task type (goal cards, validated partner lines, three runs per scenario, response latency), alternating with retells in two-week blocks; then optional **shadowing and pitch-accent** drills.
+From the plan: optional **shadowing and pitch-accent** drills, ungraded. Open questions the logs can answer later: whether monologue fluency carries into the role-plays, and whether progress checks should include a role-play as well as a story.

@@ -722,6 +722,16 @@ SENTENCES = {"sentences": [
         ("本", "本を読みました。", "I read a book."), ("読む", "昨日、本を読みました。", "I read a book yesterday.")]]}
 
 
+TURN = lambda partner, answer, cue: {"partner": partner, "reading": "", "english": "…", "cue": cue,
+                                     "answer": answer, "answer_english": "…"}
+SCENARIO = {"title": "Weekend", "setting": "a café", "partner": "a friend", "you": "yourself",
+            "goal": "Say what you did yesterday: a film with a friend, then a book.",
+            "turns": [TURN("昨日、何を見ましたか。", "映画を見ました。", "a film"),
+                      TURN("誰と見ましたか。", "友達と見ました。", "with a friend"),
+                      TURN("本も読みましたか。", "はい、本も読みました。", "yes, a book too"),
+                      TURN("犬の本ですか。", "いいえ、猫の本です。", "no: a cat book")]}
+
+
 @pytest.fixture
 def env(temp_db, tmp_path, monkeypatch):
     """The test profile, a fake LLM (stock, feedback), fake recognition (timing), no Anki."""
@@ -745,6 +755,8 @@ def env(temp_db, tmp_path, monkeypatch):
             if schema is FB.SCHEMA:
                 llm["feedback_calls"] += 1
                 return llm["feedback"]
+            if schema is C.SCENARIO_SCHEMA:
+                return SCENARIO
             return SENTENCES if schema is C.SENTENCES_SCHEMA else GOOD_P
         return draft
     monkeypatch.setattr(SV.content, "claude_json", fake_json)
@@ -776,7 +788,7 @@ def test_refill_reports_an_llm_error_and_keeps_what_is_there(env):
     env["llm"]["down"] = True
     done = SV.refill(None, "m")
     assert "credit balance" in done["error"] and done["passages"] == 0
-    assert "Only 0 daily messages" in SV.stock_status()["warning"]
+    assert "Only 0 stories" in SV.stock_status()["warning"]
 
 
 def test_a_whole_session_from_stock(env):
@@ -1105,3 +1117,123 @@ def test_calibration_report_scores_agreement():
         r = SV.calibration_report(cfg)
     assert (r["precision"], r["recall"], r["location_agreement"]) == (0.75, 1.0, 1.0)
     assert not r["pauses_trusted"] and r["location_trusted"]       # precision 0.75 < 0.8
+
+
+# ---------------------------------------------------------------- guided role-plays
+
+def test_a_scenario_is_scripted_and_checked_like_a_story():
+    import copy
+    bad = copy.deepcopy(SCENARIO)
+    bad["turns"][0]["partner"] = "昨日、何の雑誌を見ましたか。"        # unknown word in a partner line
+    bad["turns"][1]["cue"] = ""                                        # no note for the learner
+    draft, calls = _drafter(bad, SCENARIO)
+    sc = C.generate_scenario(draft, _profile(), POOL, {**CFG, "passage_items": 2}, CONCEPTS)
+    assert sc is not None and len(calls) == 2
+    repair = calls[1][-1]["content"]
+    assert "partner line 1" in repair and "雑誌" in repair and "turn 2: needs a cue" in repair
+    assert sc["meta"]["goal"].startswith("Say what you did") and sc["items"] == ["映画", "友達"]
+    assert [t["answer"] for t in sc["lines"]][0] == "映画を見ました。"
+
+
+def test_a_scenario_needs_four_to_six_turns_and_a_goal():
+    short = {**SCENARIO, "turns": SCENARIO["turns"][:2], "goal": ""}
+    draft, calls = _drafter(short)
+    assert C.generate_scenario(draft, _profile(), POOL, CFG, CONCEPTS) is None
+    assert "needs 4 to 6 turns" in calls[1][-1]["content"] and "needs a goal" in calls[1][-1]["content"]
+
+
+def test_the_native_editor_reads_a_scenario_as_one_conversation():
+    seen = []
+
+    def judge(messages):
+        seen.append(messages[0]["content"])
+        return {"bad": [{"index": 3, "why": "doesn't answer the question"}]} if len(seen) == 1 else {"bad": []}
+    draft, calls = _drafter(SCENARIO)
+    sc = C.generate_scenario(draft, _profile(), POOL, {**CFG, "passage_items": 2}, CONCEPTS, judge=judge)
+    assert sc is not None and "answer 2 「友達と見ました。」: doesn't answer the question" in calls[1][-1]["content"]
+    assert seen[0].index("昨日、何を見ましたか") < seen[0].index("映画を見ました") < seen[0].index("誰と見ましたか")
+
+
+def test_task_types_alternate_in_two_week_blocks(temp_db, monkeypatch):
+    assert SV.task_today()["task"] == "retell"                  # first: stories
+    db.create_session("daily", None, 60, {}, {})
+    start = db.sessions("daily")[0]["started_at"]
+    monkeypatch.setattr(SV.time, "time", lambda: start + 15 * SV.DAY)
+    t = SV.task_today()
+    assert t["task"] == "roleplay" and t["days_left"] == 13 and t["auto"]
+    monkeypatch.setattr(SV.time, "time", lambda: start + 29 * SV.DAY)
+    assert SV.task_today()["task"] == "retell"
+    db.set_settings({"task_type": "roleplay"})
+    assert SV.task_today() == {"task": "roleplay", "auto": False, "days_left": None}
+
+
+def _roleplay(env):
+    db.set_settings({"task_type": "roleplay"})
+    SV.refill(None, "m")
+    return SV.new_session()
+
+
+def test_a_whole_role_play_session(env):
+    v = _roleplay(env)
+    sid, plan = v["session_id"], v["plan"]
+    assert plan["task"] == "roleplay" and plan["passage"]["meta"]["goal"] and v["delivery_limit"] is None
+    assert plan["passage"]["turns"][0]["tokens"] and plan["passage"]["turns"][0]["answer_tokens"]
+    SV.act(sid, "complete"), SV.act(sid, "complete")            # warm-up, goal card
+    for run in (1, 2, 3):
+        for k in range(4):
+            r = SV.turn(sid, k, 100.0, _wav(4))
+            assert r["run"] == run and r["latency_ms"] == 600   # speech starts 0.6 s in
+        v = SV.act(sid, "complete")
+        if run == 1:
+            assert v["state"]["phase"] == "feedback"
+            f = SV.feedback_view(sid, None, "m")
+            assert len(f["turns"]) == 4 and f["turns"][0]["said"] == "昨日、友達と映画を見ました。"
+            assert f["turns"][0]["latency_ms"] == 600 and f["median_latency_ms"] == 600
+            v = SV.act(sid, "complete")
+    assert v["state"]["phase"] == "done"
+    runs = v["summary"]["deliveries"]
+    assert [d["n"] for d in runs] == [1, 2, 3] and all(d["median_latency_ms"] == 600 for d in runs)
+    d1 = db.deliveries(sid)[0]["metrics"]
+    assert d1["answers"] == 4 and d1["pause_count"] == 4 and d1["speaking_time_s"] == 11.2
+    assert not any(os.path.exists(SV._tmp_turn(sid, k)) for k in range(4))   # audio gone with the session
+
+
+def test_role_play_feedback_points_at_one_answer_and_its_clip(env):
+    v = _roleplay(env)
+    sid = v["session_id"]
+    SV.act(sid, "complete"), SV.act(sid, "complete")
+    for k in range(4):
+        SV.turn(sid, k, 100.0, _wav(4))
+    SV.act(sid, "complete")
+    env["llm"]["feedback"] = {"targets": [T(2, "映画を見ました", "meaning", "A book?")]}
+    f = SV.feedback_view(sid, None, "m")
+    t = f["targets"][0]
+    assert t["turn"] == 2 and t["model"] == "はい、本も読みました。" and t["clip"] == {"start": 2.6, "end": 4.0}
+    assert _duration(SV.feedback_clip(sid, 2.6, 4.0, turn=2)) == pytest.approx(1.4, abs=0.01)
+
+
+def test_turns_only_in_a_role_play_run(env):
+    SV.refill(None, "m")
+    sid = SV.new_session()["session_id"]                        # a story day
+    SV.act(sid, "complete"), SV.act(sid, "complete")
+    with pytest.raises(ValueError):
+        SV.turn(sid, 0, 1.0, _wav(2))
+
+
+def test_no_role_play_in_stock_means_a_story_today(env, monkeypatch):
+    db.set_settings({"task_type": "roleplay"})
+    monkeypatch.setattr(SV.content, "generate_scenario", lambda *a, **k: None)
+    SV.refill(None, "m")
+    v = SV.new_session()
+    assert v["plan"]["task"] == "retell" and "No role-play in stock" in v["plan"]["warning"]
+
+
+
+def test_a_new_session_clears_audio_left_by_unfinished_ones(env):
+    v = _roleplay(env)
+    sid = v["session_id"]
+    SV.act(sid, "complete"), SV.act(sid, "complete")
+    SV.turn(sid, 0, 1.0, _wav(3))
+    assert os.path.exists(SV._tmp_turn(sid, 0))                  # walked away mid-run…
+    SV.new_session()
+    assert not os.path.exists(SV._tmp_turn(sid, 0))              # …gone when the next one starts

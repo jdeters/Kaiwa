@@ -599,3 +599,8 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .cal-wave .missed { stroke: var(--accent); stroke-width: 3; cursor: pointer; }
 .cal-wave .head { stroke: var(--ink); stroke-width: 1.5; }
 .cal-opts label { margin-right: 10px; white-space: nowrap; font-size: .85rem; }
+.flu-goal { font-size: 1.25rem; font-weight: 700; }
+.flu-chat { display: flex; flex-direction: column; gap: 6px; }
+.flu-line.partner { background: var(--indigo-soft); align-self: flex-start; max-width: 90%; }
+.flu-line.you { align-self: flex-end; background: var(--green-soft); }
+.btn.primary kbd { color: inherit; border-color: rgba(255, 255, 255, .6); }

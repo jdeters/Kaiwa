@@ -85,6 +85,12 @@ async function loadHome() {
   const s = await api.get("/api/fluency/stock").catch(() => null);
   $("#home-stock").innerHTML = !s ? "" : s.warning ? `${icon("info")} ${esc(s.warning)}`
     : `${s.passages} stories ready · warm-up sentences for ${s.sentence_items} items`;
+  const t = await api.get("/api/fluency/task").catch(() => null);
+  if (t) $("#task-text").textContent = t.task === "roleplay"
+    ? "A 2-minute spoken warm-up, then a guided role-play: read the goal, then do it three times out loud." +
+      (t.auto ? ` Role-plays for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then stories.` : "")
+    : "A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three listeners, " +
+      "each time with less time." + (t.auto ? ` Stories for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then role-plays.` : "");
   const pr = await api.get("/api/fluency/progress").catch(() => null);
   const due = pr && pr.status.due && pr.status.stock > 0;
   $("#card-probe").classList.toggle("hidden", !due);
@@ -138,6 +144,12 @@ document.addEventListener("mouseover", e => {
 });
 
 async function loadProgress() {
+  const t = await api.get("/api/fluency/task").catch(() => null);
+  if (t) $("#task-text").textContent = t.task === "roleplay"
+    ? "A 2-minute spoken warm-up, then a guided role-play: read the goal, then do it three times out loud." +
+      (t.auto ? ` Role-plays for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then stories.` : "")
+    : "A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three listeners, " +
+      "each time with less time." + (t.auto ? ` Stories for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then role-plays.` : "");
   const pr = await api.get("/api/fluency/progress").catch(() => null);
   if (pr) renderProgress(pr);
   const rows = await api.get("/api/fluency/sessions").catch(() => []);
@@ -292,6 +304,7 @@ async function loadSettings() {
   $("#set-intonation").value = p.settings.intonation ?? 1.0;
   $("#intonation-val").textContent = `${$("#set-intonation").value}×`;
   $("#set-clips").checked = !!p.settings.keep_calibration_clips;
+  $("#set-task").value = p.settings.task_type || "auto";
   renderLearnerStatus(); // async
   loadGrammar();         // async
 
@@ -572,6 +585,7 @@ $("#save-settings").addEventListener("click", async () => {
     voice: $("#set-voice").value,
     intonation: parseFloat($("#set-intonation").value),
     keep_calibration_clips: $("#set-clips").checked,
+    task_type: $("#set-task").value,
   };
   patch.backup_freq = $("#set-backup-freq").value;
   const keyVal = $("#set-apikey").value.trim();

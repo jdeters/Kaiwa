@@ -16,6 +16,7 @@ const fluStep = st => st.phase === "deliver" ? (st.delivered === 0 ? "tell1" : "
 const fluStepAvailable = (st, step) => step.startsWith("tell") ? st.available.includes("deliver")
   : st.available.includes(step);
 const FLU_SUMMARY = [   // [key, label, unit, digits]
+  ["median_latency_ms", "Response time", "s", 1],
   ["mid_clause_pauses_per_min", "Mid-clause pauses", "/min", 1],
   ["articulation_rate", "Articulation rate", "morae/s", 2],
   ["filled", "Time used", "", 0],
@@ -88,7 +89,10 @@ function fluRender(v) {
   // a progress check shows only its own steps; daily practice shows the unavailable ones struck out
   const shown = ([p]) => v.kind === "probe" ? fluStepAvailable(st, p) && p !== "tell23"
     : p !== "baseline" && (p !== "feedback" || st.deliveries > 1);
+  const rp = v.plan.task === "roleplay";
+  const labels = rp ? { tell1: "Run 1", tell23: "Runs 2–3" } : {};
   $("#flu-steps").innerHTML = FLU_STEPS.filter(shown).map(([p, label]) => {
+    label = labels[p] || label;
     const cls = p === now ? "now" : !fluStepAvailable(st, p) ? "off" : done || order.indexOf(p) < order.indexOf(now) ? "past" : "";
     return `<span class="${cls}">${label}</span>`;
   }).join("");
@@ -99,8 +103,8 @@ function fluRender(v) {
   if (flu.micBlocked) notes.push("Microphone blocked: allow it in the browser, then start again. The warm-up still works without it.");
   st.degraded.forEach(d => notes.push(d.detail));
   $("#flu-notice").innerHTML = notes.map(n => `<div class="notice">${icon("info")} ${esc(n)}</div>`).join("");
-  ({ warmup: fluWarmup, plan: fluPlan, deliver: fluDeliver, feedback: fluFeedback, baseline: fluDeliver }[ph]
-    || fluSummary)(v);
+  ({ warmup: fluWarmup, plan: rp ? fluGoal : fluPlan, deliver: rp ? fluRun : fluDeliver, feedback: fluFeedback,
+     baseline: fluDeliver }[ph] || fluSummary)(v);
 }
 
 /* resolves on one of the keys or a tap on el */
@@ -302,6 +306,92 @@ function fluDeliver(v) {
   });
 }
 
+/* ------------------------------------------------------- guided role-play */
+/* The goal card: the situation, the outcome to reach, and a note per turn.
+   Planning happens once, before run 1. */
+function fluGoal(v) {
+  const p = v.plan.passage, m = p.meta || {}, cfg = v.config;
+  const end = performance.now() + cfg.plan_s * 1000;
+  $("#flu-body").innerHTML = `<div class="flu-card">
+    <div class="flu-top"><b>${esc(p.title || "Today's role-play")}</b><span>${icon("timer")} <b id="flu-clock"></b></span></div>
+    <p class="sub">${esc(m.setting || "")}${m.partner ? ` · They: ${esc(m.partner)}` : ""}${m.you ? ` · You: ${esc(m.you)}` : ""}</p>
+    <div class="flu-goal">${esc(m.goal || "")}</div>
+    <p class="sub">They speak first; answer each line aloud. Your notes, one per turn:</p>
+    <ol class="flu-outline">${p.turns.map(t => `<li>${esc(t.cue)}</li>`).join("")}</ol>
+    <div class="flu-controls"><button class="btn primary" id="flu-go">I'm ready</button></div></div>`;
+  const clock = () => {
+    const left = Math.max(0, end - performance.now());
+    $("#flu-clock").textContent = `0:${String(Math.ceil(left / 1000)).padStart(2, "0")}`;
+    if (left <= 0) fluAct("complete");
+  };
+  clock();
+  flu.timers.push(setInterval(clock, 250));
+  $("#flu-go").addEventListener("click", () => fluAct("complete"));
+}
+
+/* One run: the partner speaks, you answer aloud (→ when done), turn by turn.
+   Response time runs from the end of their line to your first sound. */
+function fluRun(v) {
+  const ep = flu.epoch, st = v.state, run = st.delivered + 1, p = v.plan.passage, cfg = v.config;
+  const who = (p.meta && p.meta.partner) || "Partner";
+  $("#flu-body").innerHTML = `<div class="flu-card">
+    <div class="flu-top"><b>Run ${run} of ${st.deliveries}</b><span class="sub">${esc(p.meta?.goal || "")}</span></div>
+    <div id="flu-chat" class="flu-chat"></div>
+    <div id="flu-result" class="flu-result"></div></div>`;
+  if (flu.micBlocked) {
+    $("#flu-result").innerHTML = `<p class="sub">A role-play needs the microphone.</p>`;
+    return;
+  }
+  const pending = [];
+  const go = async () => {
+    for (let k = 0; k < p.turns.length; k++) {
+      if (ep !== flu.epoch) return;
+      const t = p.turns[k];
+      $("#flu-chat").insertAdjacentHTML("beforeend",
+        `<div class="flu-line partner"><b>${esc(who)}</b> ${fluJa(t.tokens, t.partner)}</div>`);
+      $("#flu-result").innerHTML = `<span class="sub">${icon("volume-2")} listening…</span>`;
+      if (v.plan.tts) { try { await fluSay(t.partner); } catch { /* no voice: read it */ } }
+      if (ep !== flu.epoch) return;
+      $("#flu-result").innerHTML = `<span class="rec-dot"></span> <span id="flu-status">your turn: <b>${esc(t.cue)}</b></span>
+        <button class="btn small" id="flu-next">Done <kbd>→</kbd></button>`;
+      const promptEnd = nowS();
+      let moved = false;
+      const pressed = fluPress($("#flu-next"), ["ArrowRight"]);
+      pressed.then(() => { moved = true; fluRecStop(); });
+      const rec = await fluRecord({ limitS: cfg.roleplay_answer_s });
+      if (ep !== flu.epoch || !rec) return;
+      if (!moved) { $("#flu-status").textContent = "time's up — press"; await pressed; }
+      if (ep !== flu.epoch) return;
+      $("#flu-chat").insertAdjacentHTML("beforeend", `<div class="flu-line you"><b>You</b> <span class="sub">(answered)</span></div>`);
+      const fd = new FormData();
+      fd.append("idx", k);
+      fd.append("prompt_end", promptEnd + rec.offsetS);
+      fd.append("audio", new Blob([rec.wav], { type: "audio/wav" }), "a.wav");
+      pending.push(fetch(`/api/fluency/sessions/${flu.sid}/turn`, { method: "POST", body: fd }).then(x => x.json()).catch(() => ({})));
+    }
+    $("#flu-result").innerHTML = fluLoading("Measuring…");
+    const rs = await Promise.all(pending);
+    if (ep !== flu.epoch) return;
+    const lat = rs.map(r => r.latency_ms).filter(x => x != null).sort((a, b) => a - b);
+    const med = lat.length ? (lat[Math.floor(lat.length / 2)] / 1000).toFixed(1) : null;
+    const next = run === 1 && st.deliveries > 1 && st.available.includes("feedback") ? "Feedback"
+      : run < st.deliveries ? "Next run" : "See how it went";
+    $("#flu-result").innerHTML = `<p class="sub">${med ? `Typical response time: <b>${med} s</b>.` : "No answers heard."}
+      ${lat.length < p.turns.length ? ` ${p.turns.length - lat.length} answer(s) had no speech: check the mic meter.` : ""}</p>
+      <button class="btn primary" id="flu-go">${next}</button>`;
+    $("#flu-go").addEventListener("click", () => fluAct("complete"));
+  };
+  go();
+}
+
+/* run 1 in feedback: each partner line, then what you said and how fast */
+function fluTurnsTranscript(r) {
+  return `<div class="flu-chat">${r.turns.map(t => `<div class="flu-line partner">${fluJa(t.partner_tokens, t.partner)}</div>
+      <div class="flu-line you"><b>You</b> ${t.said != null ? esc(t.said || "…") : `<span class="sub">(not clear enough to show)</span>`}
+        ${t.latency_ms != null ? `<span class="flu-pause">${(t.latency_ms / 1000).toFixed(1)}s</span>` : ""}</div>`).join("")}</div>
+    <p class="sub">The small number is how long you took to start answering.</p>`;
+}
+
 /* -------------------------------------------------------------- feedback */
 /* After telling 1 only: the transcript with pauses marked, then at most two
    targets, each a prompt first (hear yourself, try again), the model after. */
@@ -315,17 +405,18 @@ async function fluFeedback(v) {
   r.pauses.forEach(p => { if (p.after != null) pausesAfter[p.after] = p; });
   const mark = p => `<span class="flu-pause ${p.location === "mid" ? "mid" : ""}" title="${p.location === "mid"
     ? "a pause inside a clause" : "a pause between clauses"}">${(p.ms / 1000).toFixed(1)}s</span>`;
-  const transcript = r.words.length
+  const transcript = r.turns ? fluTurnsTranscript(r) : r.words.length
     ? `<p class="flu-transcript">${r.words.map((w, k) => esc(w) + (pausesAfter[k] ? mark(pausesAfter[k]) : "")).join("")}</p>
        <p class="sub">Highlighted: pauses inside a clause, where a word or the next piece of the sentence didn't
          come. Pauses between sentences are normal planning.</p>`
     : `<p class="sub">The recording wasn't clear enough to correct anything, so here's your timing only:
          ${r.pause_count} pauses${r.mid_clause_pauses_per_min != null ? `, ${(+r.mid_clause_pauses_per_min).toFixed(1)} inside clauses per minute` : ""}.</p>`;
-  const note = { none: "Nothing that needs fixing. Tell it again and keep it moving.",
+  const note = { none: r.turns ? "Nothing that needs fixing. Run it again and keep it moving."
+                         : "Nothing that needs fixing. Tell it again and keep it moving.",
                  llm_down: "Corrections aren't available right now (no connection to Claude).",
                  unsure: "" }[r.status] ?? "";
   $("#flu-body").innerHTML = `<div class="flu-card">
-    <div class="flu-top"><b>Your first telling</b></div>
+    <div class="flu-top"><b>${r.turns ? "Your first run" : "Your first telling"}</b></div>
     ${transcript}
     <div id="flu-targets">${note ? `<p>${esc(note)}</p>` : ""}</div>
     <div class="flu-controls"><button class="btn primary ${r.targets.length ? "hidden" : ""}" id="flu-go">Tell it again</button></div></div>`;
@@ -344,7 +435,8 @@ async function fluFeedback(v) {
       </div>
       <div id="flu-model"></div></div>`;
     if (t.clip) {
-      const url = `/api/fluency/sessions/${flu.sid}/clip?start=${t.clip.start}&end=${t.clip.end}`;
+      const url = `/api/fluency/sessions/${flu.sid}/clip?start=${t.clip.start}&end=${t.clip.end}` +
+        (t.turn != null ? `&turn=${t.turn}` : "");
       $("#flu-hear").addEventListener("click", () => { const a = new Audio(url); flu.audio = a; a.play().catch(() => {}); });
     }
     await fluPress($("#flu-try"), ["ArrowRight"]);
@@ -361,7 +453,8 @@ async function fluFeedback(v) {
     fluApi(`feedback/${k}`, { right });
   }
   if (r.targets.length) {
-    $("#flu-targets").innerHTML = `<p>That's it. Tell it again, new listener, less time.</p>`;
+    $("#flu-targets").innerHTML = `<p>${r.turns ? "That's it. Run it again: same goal, keep it moving."
+      : "That's it. Tell it again, new listener, less time."}</p>`;
     $("#flu-go").classList.remove("hidden");
   }
 }
@@ -375,8 +468,9 @@ function fluSummary(v) {
   $("#flu-body").innerHTML = `<div class="flu-card">
     <div class="flu-top"><b>${s.outcome === "aborted" ? "Session ended" : "Session complete"}</b></div>
     ${w.answers ? `<p>Warm-up: <b>${w.got} of ${w.answers}</b></p>` : ""}
-    ${ds.length ? `<table class="flu-metrics"><tr><th></th>${ds.map(d => `<th>Telling ${d.n}</th>`).join("")}</tr>` +
-      FLU_SUMMARY.map(([k, l, u, d]) => `<tr><td>${l}${u ? ` (${u})` : ""}</td>${ds.map(x => `<td>${f(x[k], d, k)}</td>`).join("")}</tr>`).join("") +
+    ${ds.length ? `<table class="flu-metrics"><tr><th></th>${ds.map(d => `<th>${v.plan.task === "roleplay" ? "Run" : "Telling"} ${d.n}</th>`).join("")}</tr>` +
+      FLU_SUMMARY.filter(([k]) => ds.some(x => x[k] != null)).map(([k, l, u, d]) => `<tr><td>${l}${u ? ` (${u})` : ""}</td>${ds.map(x =>
+        `<td>${f(k === "median_latency_ms" && x[k] != null ? x[k] / 1000 : x[k], d, k)}</td>`).join("")}</tr>`).join("") +
       `</table><p class="sub">Practice gains within one session, not progress: progress is measured on stories you haven't practised.
         Fewer mid-clause pauses and a higher articulation rate are better.</p>` : ""}
     ${fd && fd.after !== fd.before ? `<p class="sub">Next time the first telling gets ${Math.round(fd.after)} seconds (was ${Math.round(fd.before)}).</p>` : ""}

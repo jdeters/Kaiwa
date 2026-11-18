@@ -1,4 +1,5 @@
-"""Feedback between deliveries: after the first telling only.
+"""Feedback between deliveries: after the first telling (or the first run of a
+role-play) only.
 
 At most `feedback_targets` targets, chosen by Claude from the transcript of
 telling 1 against the story, ranked: meaning changed, then a wrong word, then
@@ -44,7 +45,27 @@ SYSTEM = (
     "for after they've tried again. Return JSON targets []: empty is a good answer.")
 
 
-def request(lines: list, transcript: str, n: int) -> str:
+ROLEPLAY_SYSTEM = (
+    "You are a Japanese teacher giving brief feedback to a beginner after a spoken role-play. You get each "
+    "turn: what the partner said, a model answer, and an automatic transcript of what the learner answered "
+    "(answers separated by ' / '). The transcript comes from speech recognition and is often wrong: odd "
+    "words that sound like the right ones are almost always recognition errors, not the learner's. The "
+    "learner may answer in their own words; that is fine. Flag only what you are confident the learner "
+    "actually said wrong, in order of priority: (1) meaning: the answer doesn't do what the turn needed, or "
+    "says something else; (2) word: a wrong word a native speaker would notice; (3) grammar: a wrong particle "
+    "or form a native speaker would notice. Leave alone: different wording, minor inflection slips that "
+    "don't change the meaning, style, and anything that could be a mishearing. For each target: line = the "
+    "turn number; said = their words, copied exactly from the transcript; cue = a 1–3 word English prompt "
+    "that makes them think, not the answer (\"How many?\", \"Particle?\", \"Ask the price?\"); why = one "
+    "short English sentence for after they've tried again. Return JSON targets []: empty is a good answer.")
+
+
+def request(lines: list, transcript: str, n: int, context: list | None = None) -> str:
+    if context is not None:              # a role-play: each turn's partner line and model answer
+        turns = "\n".join(f"{k}. Partner: {c}\n   Model answer: {l['japanese']}  —  {l.get('english', '')}"
+                          for k, (c, l) in enumerate(zip(context, lines)))
+        return (f"The turns:\n{turns}\n\nTranscript of the learner's answers, in turn order:\n{transcript}\n\n"
+                f"At most {n} targets.")
     story = "\n".join(f"{k}. {l['japanese']}  —  {l.get('english', '')}" for k, l in enumerate(lines))
     return (f"The story:\n{story}\n\nTranscript of the retelling:\n{transcript}\n\n"
             f"At most {n} targets.")
@@ -57,14 +78,15 @@ def _plain(text: str) -> str:
     return _SKIP.sub("", text or "")
 
 
-def choose(draft, lines: list, transcript: str, confidence: float | None, cfg: dict) -> dict:
+def choose(draft, lines: list, transcript: str, confidence: float | None, cfg: dict,
+           context: list | None = None) -> dict:
     """draft(messages) -> {"targets": [...]} (the LLM, mockable). Returns
     {"status": ok | unsure | none, "targets": [...]}: unsure = the transcript
     isn't trusted (or there is none), so nothing is corrected. Exceptions from
     draft propagate (the caller shows timing only)."""
     if not _plain(transcript) or confidence is None or confidence < cfg["feedback_min_confidence"]:
         return {"status": "unsure", "targets": []}
-    out = draft([{"role": "user", "content": request(lines, transcript, cfg["feedback_targets"])}])
+    out = draft([{"role": "user", "content": request(lines, transcript, cfg["feedback_targets"], context)}])
     heard, seen, targets = _plain(transcript), set(), []
     for t in out.get("targets") or []:
         line, said = t.get("line"), t.get("said", "")

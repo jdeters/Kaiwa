@@ -45,14 +45,27 @@ CREATE TABLE IF NOT EXISTS sentences (         -- warm-up sentences, validated a
     last_used REAL
 );
 CREATE INDEX IF NOT EXISTS sentences_item ON sentences(item_id);
-CREATE TABLE IF NOT EXISTS passages (          -- messages to retell, validated ahead of time
+CREATE TABLE IF NOT EXISTS passages (          -- messages to retell and role-plays, validated ahead of time
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,            -- daily | probe
+    kind TEXT NOT NULL,            -- daily | probe (stories) | roleplay (scripted scenarios)
     title TEXT,
-    lines TEXT NOT NULL,           -- JSON [{japanese, reading, english}]
+    lines TEXT NOT NULL,           -- JSON: a story's [{japanese, reading, english, cue}];
+                                   -- a role-play's turns [{partner, reading, english, cue, answer, answer_english}]
     items TEXT NOT NULL,           -- JSON: the item ids it uses
+    meta TEXT,                     -- JSON: a role-play's goal card {setting, partner, you, goal}
     created_at REAL NOT NULL,
     used_at REAL
+);
+CREATE TABLE IF NOT EXISTS turns (             -- one spoken answer in a role-play run
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    run INTEGER NOT NULL,          -- 1, 2, 3
+    idx INTEGER NOT NULL,          -- which turn of the scenario
+    latency_ms INTEGER,            -- end of the partner's line to your first sound; NULL: nothing said
+    transcript TEXT,
+    asr_confidence REAL,
+    metrics TEXT NOT NULL,         -- JSON from fluency/metrics.py, words included
+    ts REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -172,6 +185,8 @@ def init():
     with _conn() as c:
         c.executescript(SCHEMA)
         c.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
+        if "meta" not in {r["name"] for r in c.execute("PRAGMA table_info(passages)")}:
+            c.execute("ALTER TABLE passages ADD COLUMN meta TEXT")      # databases from before role-plays
 
 
 def _json(v):
@@ -266,14 +281,15 @@ def sentence_used(sentence_id: int):
 
 def add_passage(kind: str, passage: dict) -> int:
     with _conn() as c:
-        cur = c.execute("INSERT INTO passages (kind, title, lines, items, created_at) VALUES (?,?,?,?,?)",
+        cur = c.execute("INSERT INTO passages (kind, title, lines, items, meta, created_at) VALUES (?,?,?,?,?,?)",
                         (kind, passage.get("title", ""), _json(passage["lines"]), _json(passage["items"]),
-                         time.time()))
+                         _json(passage["meta"]) if passage.get("meta") else None, time.time()))
         return cur.lastrowid
 
 
 def _passage(r) -> dict:
-    return {**dict(r), "lines": json.loads(r["lines"]), "items": json.loads(r["items"])}
+    return {**dict(r), "lines": json.loads(r["lines"]), "items": json.loads(r["items"]),
+            "meta": json.loads(r["meta"]) if r["meta"] else None}
 
 
 def unused_passages(kind: str = "daily") -> list:
@@ -438,6 +454,25 @@ def clip_deliveries() -> list:
     with _conn() as c:
         return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(
             "SELECT * FROM deliveries WHERE clip_path IS NOT NULL ORDER BY id DESC")]
+
+
+def add_turn(session_id: int, run: int, idx: int, latency_ms: int | None, transcript: str,
+             asr_confidence: float | None, metrics: dict) -> int:
+    with _conn() as c:
+        c.execute("DELETE FROM turns WHERE session_id=? AND run=? AND idx=?", (session_id, run, idx))
+        cur = c.execute("INSERT INTO turns (session_id, run, idx, latency_ms, transcript, asr_confidence, metrics, ts)"
+                        " VALUES (?,?,?,?,?,?,?,?)",
+                        (session_id, run, idx, latency_ms, transcript, asr_confidence, _json(metrics), time.time()))
+        return cur.lastrowid
+
+
+def turns(session_id: int, run: int | None = None) -> list:
+    """A session's role-play answers, in turn order."""
+    q, args = "SELECT * FROM turns WHERE session_id=?", [session_id]
+    if run is not None:
+        q, args = q + " AND run=?", args + [run]
+    with _conn() as c:
+        return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(q + " ORDER BY run, idx", args)]
 
 
 def kept_clips() -> int:

@@ -63,6 +63,16 @@ adapt_window: 5
 adapt_needed: 3
 listeners: ["Aoi", "Kenta", "Yuki"]   # a new listener for each delivery
 
+# --- Task types: stories and guided role-plays ---------------------------------
+# Daily practice alternates two spoken task types in blocks, so each stays
+# stable for a stretch (the North Star: transfer from monologue to conversation
+# is unproven, so both are practised). Setting task_type overrides: auto | retell | roleplay.
+task_block_days: 14
+# A guided role-play: a goal card with a fixed outcome, a partner whose lines
+# are scripted and validated ahead of time, three runs of the same scenario.
+scenarios_in_stock: 7
+roleplay_answer_s: 15           # the longest one answer may take (recording stops)
+
 # --- Feedback, between deliveries (after the first only) -----------------------
 # At most this many targets, ranked: meaning changed, wrong word, grammar; minor
 # inflection slips are left alone (Lyster & Saito 2010: prompts before models;

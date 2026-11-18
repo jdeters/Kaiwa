@@ -43,7 +43,7 @@
       <div class="mode-card fluency" id="card-fluency">
         <svg class="icon mode-icon"><use href="/static/icons.svg#timer"/></svg>
         <div><h3>Today's session <small>~10 min</small></h3>
-        <p>A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three
+        <p id="task-text">A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three
           listeners, each time with less time.</p></div>
       </div>
       <div class="mode-card practice" id="card-roleplay">
@@ -145,6 +145,13 @@
           <p class="sub" id="aivis-hint">Want more emotional, anime-style voices? Install
             <a href="https://aivis-project.com/" target="_blank" rel="noopener">AivisSpeech</a>, add voices from AivisHub,
             and keep it running — Kaiwa detects it automatically and lists its voices above.</p>
+          <label>Speaking practice
+            <select id="set-task">
+              <option value="auto">Alternate stories and role-plays every two weeks</option>
+              <option value="retell">Stories only</option>
+              <option value="roleplay">Role-plays only</option>
+            </select>
+          </label>
           <label class="row"><input type="checkbox" id="set-clips"> Keep up to 20 delivery recordings for checking the
             pause measurements by hand (stored only on this computer; otherwise recordings are deleted after each session)</label>
           <button id="save-settings" class="btn primary">Save</button>
