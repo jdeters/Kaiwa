@@ -623,3 +623,23 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
   margin-right: 6px; vertical-align: middle; }
 .ex-legend .model::before { background: var(--indigo); }
 .ex-legend .mine::before { background: var(--amber); }
+
+/* ------------------------------------------------- stories and reading & writing checks */
+.rd-body { max-width: 760px; margin: 0 auto; }
+.rd-line { font-size: 1.35rem; line-height: 2.2; padding: 6px 0; border-bottom: 1px dashed var(--border); }
+.rd-line .rd-en { font-size: .85rem; color: var(--sub); line-height: 1.4; }
+.rd-line .msg-actions { margin: 2px 0 4px; }
+.rd-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 16px; }
+.rd-q { margin: 14px 0; } .rd-q label { display: block; margin: 4px 0; cursor: pointer; }
+.rd-kanji { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 1.2rem; }
+.rd-kanji input { font-size: 1rem; padding: 6px 10px; border-radius: 10px; border: 2px solid var(--border); width: 12em; }
+.rd-ok { color: var(--green); font-weight: 700; } .rd-bad { color: var(--accent); font-weight: 700; }
+.rw-clock { font-variant-numeric: tabular-nums; font-weight: 800; color: var(--indigo); }
+#rw-text { width: 100%; min-height: 220px; font-size: 1.2rem; line-height: 1.8; padding: 12px; border-radius: 12px;
+           border: 2px solid var(--border); font-family: inherit; resize: vertical; }
+#rw-text:focus { outline: none; border-color: var(--indigo); }
+.rp-gloss .rp-save { margin-left: 8px; border: none; border-radius: 8px; padding: 2px 8px; font-size: .78rem; }
+.rp-verdict { font-size: .75rem; color: var(--sub); margin-left: 6px; }
+.rp-verdict button { border: 1px solid var(--border); background: var(--panel); border-radius: 6px; font-size: .72rem;
+                     padding: 1px 7px; margin-left: 3px; }
+.rd-kanjibar { margin: 6px 0; }

@@ -21,6 +21,7 @@ function show(view) {
   if (view !== "fluency" && typeof fluLeave === "function") fluLeave();
   if (view !== "extras" && typeof ex !== "undefined" && ex.audio) { ex.audio.pause(); ex.audio = null; }
   if (view !== "chat" && typeof rpLeave === "function") rpLeave();
+  if (view !== "rwcheck" && typeof rdStopClock === "function") rdStopClock();   // a check left is a check dropped
   if (view === "home") loadHome();
   if (view === "progress") loadProgress();
   if (view === "calibration") loadCalibration();
@@ -84,6 +85,7 @@ async function loadHome() {
   const greet = hour < 11 ? "おはよう" : hour < 18 ? "こんにちは" : "こんばんは";
   $("#greeting").textContent = `${greet}、${p.name || ""}さん！`;
   const s = await api.get("/api/fluency/stock").catch(() => null);
+  if (typeof rdHome === "function") rdHome();     // reading.js: stories and the reading & writing check
   $("#home-stock").innerHTML = !s ? "" : s.warning ? `${icon("info")} ${esc(s.warning)}`
     : `${s.passages} stories ready · warm-up sentences for ${s.sentence_items} items`;
   const t = await api.get("/api/fluency/task").catch(() => null);
@@ -156,6 +158,7 @@ async function loadProgress() {
       "each time with less time." + (t.auto ? ` Stories for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then role-plays.` : "");
   const pr = await api.get("/api/fluency/progress").catch(() => null);
   if (pr) renderProgress(pr);
+  if (typeof rdProgress === "function") rdProgress();
   const rows = await api.get("/api/fluency/sessions").catch(() => []);
   const f = (v, d) => v == null ? "–" : (+v).toFixed(d);
   const cell = (ds, k, d) => ds.length ? `${f(ds[0][k], d)} → ${f(ds[ds.length - 1][k], d)}` : "–";

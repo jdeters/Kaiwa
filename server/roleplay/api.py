@@ -3,15 +3,18 @@
 A learner turn: write → (if marked) retry or reveal → the partner replies.
 Handlers that call Claude are plain (sync) functions, so FastAPI runs them in
 a worker thread instead of blocking the event loop."""
+import csv
+import io
 import random
+import time
 
 from fastapi import APIRouter, Body
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .. import db, dictionary, llm
 from ..fluency import config, content
 from ..learner import service as learner
-from . import partner, tracking, writing
+from . import partner, probes, tracking, writing
 
 router = APIRouter(prefix="/api/roleplay")
 
@@ -161,8 +164,8 @@ def retry(mid: int, body: dict = Body(...)):  # sync: the check asks Claude
     _finished(mid, m["session_id"], meta["attempts"])
     first = meta["attempts"][0]
     return {"fixed": not result["errors"], "unchecked": bool(result.get("unchecked")),
-            "first": writing.answers(first["errors"], learner.show),
-            "errors": writing.answers(result["errors"], learner.show),
+            "first": writing.answers(first["errors"], learner.show, 0),
+            "errors": writing.answers(result["errors"], learner.show, len(meta["attempts"]) - 1),
             "marks": writing.marks(text, result["errors"]),
             "corrected": learner.show(result["corrected"]) if result["errors"] else ""}
 
@@ -178,7 +181,7 @@ def reveal(mid: int):
     db.update_roleplay_message(mid, m["text"], meta)
     _finished(mid, m["session_id"], meta["attempts"])
     first = meta["attempts"][0]
-    return {"fixed": False, "first": writing.answers(first["errors"], learner.show), "errors": [],
+    return {"fixed": False, "first": writing.answers(first["errors"], learner.show, 0), "errors": [],
             "corrected": learner.show(first["corrected"])}
 
 
@@ -221,11 +224,19 @@ def lookup(mid: int, body: dict = Body(...)):
         db.add_roleplay_events(m["session_id"], mid, [(item, kind, "")])
     if kind == "reading":
         return {"ok": True}
+    return _gloss(item, body.get("surface") or "", m["text"])
+
+
+def _gloss(item: str, surface: str, sentence: str) -> dict:
+    """A short English gloss: the card's meaning for a known word, else the
+    dictionary (a name, a word from a correction). With what Save needs."""
     rec = next((w for w in learner.readable().snapshot["words"] if w["lemma"] == item), None) if item else None
     if rec and rec.get("meaning"):
-        return {"meaning": rec["meaning"], "word": rec.get("text") or item.removeprefix("reading:")}
-    entry = dictionary.lookup(body.get("surface") or item)
-    return {"meaning": (entry or {}).get("meaning") or "(not in the dictionary)", "word": body.get("surface") or item}
+        return {"meaning": rec["meaning"], "word": rec.get("text") or item.removeprefix("reading:"),
+                "reading": rec.get("reading", ""), "sentence": sentence, "known": True}
+    entry = dictionary.lookup(surface or item)
+    return {"meaning": (entry or {}).get("meaning") or "(not in the dictionary)", "word": surface or item,
+            "reading": (entry or {}).get("reading", ""), "sentence": sentence, "known": False}
 
 
 @router.post("/sessions/{sid}/end")
@@ -243,3 +254,267 @@ def end(sid: int):
                                   and not m["meta"]["attempts"][-1].get("errors")),
             "hints": sum(1 for m in mine if m["meta"].get("hint")),
             "looked_up": len({e["item_id"] for e in db.roleplay_events(sid, ("reading", "meaning"))})}
+
+
+# ------------------------------------------------------------------ the checker's accuracy
+
+@router.post("/messages/{mid}/verdict")
+def verdict(mid: int, body: dict = Body(...)):
+    """Was a revealed correction right? {attempt, index, right}. How often the
+    checker invents or gets a mistake wrong is one of the plan's open questions."""
+    m = db.get_roleplay_message(mid)
+    try:
+        e = m["meta"]["attempts"][int(body["attempt"])]["errors"][int(body["index"])]
+    except (TypeError, KeyError, IndexError, ValueError):
+        return _err("no such correction", 404)
+    e["verdict"] = bool(body.get("right"))
+    db.update_roleplay_message(mid, m["text"], m["meta"])
+    return {"ok": True}
+
+
+def stats() -> dict:
+    """How the checker and the partner are doing: the plan's open questions on
+    correction accuracy and generated Japanese, from what's logged."""
+    msgs = [m for s in _all_sessions() for m in db.roleplay_messages(s)]
+    mine = [m for m in msgs if m["role"] == "learner"]
+    partner_lines = [m for m in msgs if m["role"] == "partner"]
+    verdicts = [e["verdict"] for m in mine for a in m["meta"].get("attempts", ()) for e in a.get("errors", ())
+                if e.get("verdict") is not None]
+    flagged = lambda m: any(v.startswith("[editor]") for r in m["meta"].get("rejected", ()) for v in r["violations"])
+    rate = lambda n, d: round(n / d, 2) if d else None
+    return {"replies": len(mine),
+            "marked_rate": rate(sum(1 for m in mine if (m["meta"].get("attempts") or [{}])[0].get("errors")), len(mine)),
+            "hint_rate": rate(sum(1 for m in mine if m["meta"].get("hint")), len(mine)),
+            "corrections_judged": len(verdicts), "corrections_right": rate(sum(verdicts), len(verdicts)),
+            "partner_lines": len(partner_lines),
+            "partner_first_draft": rate(sum(1 for m in partner_lines if m["meta"].get("drafts") == 1), len(partner_lines)),
+            "partner_editor_flagged": rate(sum(1 for m in partner_lines if flagged(m)), len(partner_lines)),
+            "partner_salvaged": rate(sum(1 for m in partner_lines if m["meta"].get("salvaged")), len(partner_lines))}
+
+
+def _all_sessions() -> list:
+    return sorted({e["session_id"] for e in db.roleplay_events(kinds=("target",))})
+
+
+@router.get("/stats")
+def get_stats():
+    return stats()
+
+
+# ------------------------------------------------------------------ saved words (for Anki)
+
+@router.post("/saved")
+def save(body: dict = Body(...)):
+    """Save a word for Anki. Kaiwa never writes to Anki (it reads it only), so
+    saved words wait here for an import file (GET /saved/export)."""
+    word = (body.get("word") or "").strip()
+    if not word:
+        return _err("no word", 400)
+    wid = db.save_word(word, body.get("reading") or "", body.get("meaning") or "", body.get("sentence") or "")
+    return {"saved": wid is not None, "count": len(db.saved_words(True))}
+
+
+@router.get("/saved")
+def saved():
+    return {"words": db.saved_words(True)}
+
+
+@router.post("/saved/{wid}/delete")
+def unsave(wid: int):
+    db.delete_saved_word(wid)
+    return {"count": len(db.saved_words(True))}
+
+
+@router.get("/saved/export")
+def export_saved():
+    """The words not exported yet, as a tab-separated file Anki imports
+    (File → Import): word, reading, meaning, the sentence it came from."""
+    rows = db.saved_words(True)
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter="\t", lineterminator="\n")
+    buf.write("#separator:tab\n#html:false\n#columns:Word\tReading\tMeaning\tSentence\n")
+    for r in rows:
+        w.writerow([r["word"], r["reading"] or "", r["meaning"] or "", r["sentence"] or ""])
+    db.mark_exported([r["id"] for r in rows])
+    return Response(buf.getvalue(), media_type="text/tab-separated-values",
+                    headers={"Content-Disposition": f'attachment; filename="kaiwa-words-{time.strftime("%Y%m%d")}.txt"'})
+
+
+# ------------------------------------------------------------------ stories: read, then retell
+
+def _story_lines(p: dict, profile) -> list:
+    return [{"tokens": learner.tokens(l["japanese"], l.get("reading") or None,
+                                      tracking.tag_tokens(l["japanese"], profile)),
+             "speak": l["japanese"], "english": l.get("english", "")} for l in p["lines"]]
+
+
+@router.get("/story")
+def story():
+    """The next story to read: the next one the speaking loop will have you
+    retell that you haven't read yet. Never calls the LLM."""
+    profile, concepts = learner.readable(), learner._cache["concepts"]
+    if profile is None:
+        return _err(learner.NO_PROFILE, 503)
+    stock = [p for p in db.unused_passages("daily") if content.has_cues(p)]
+    unread = [p for p in stock if not (p.get("meta") or {}).get("read_at")]
+    p = next((p for p in unread if content.check_lines([l["japanese"] for l in p["lines"]], profile, concepts).valid), None)
+    read = len(stock) - len(unread)
+    if p is None:
+        return {"story": None, "read_waiting": read}
+    return {"story": {"id": p["id"], "title": p["title"], "lines": _story_lines(p, profile)}, "read_waiting": read}
+
+
+@router.post("/story/{pid}/lookup")
+def story_lookup(pid: int, body: dict = Body(...)):
+    p = db.get_passage(pid)
+    if not p:
+        return _err(f"no story {pid}", 404)
+    kind, item = body.get("kind"), body.get("item") or ""
+    if kind not in ("reading", "meaning"):
+        return _err("kind is reading or meaning", 400)
+    if item:
+        db.add_roleplay_events(0, None, [(item, kind, f"story:{pid}")])
+    if kind == "reading":
+        return {"ok": True}
+    line = next((l["japanese"] for l in p["lines"] if (body.get("surface") or "\0") in l["japanese"]), "")
+    return _gloss(item, body.get("surface") or "", line)
+
+
+@router.post("/story/{pid}/done")
+def story_done(pid: int):
+    """Finished reading: it's the next story you retell in the speaking session."""
+    p = db.get_passage(pid)
+    if not p or p["kind"] != "daily":
+        return _err(f"no story {pid}", 404)
+    db.set_passage_meta(pid, {**(p.get("meta") or {}), "read_at": time.time()})
+    profile = learner.readable()
+    words = list(dict.fromkeys(w for l in p["lines"] for w in tracking.words_in(l["japanese"], profile)))
+    db.add_roleplay_events(0, None, [(w, "exposure", f"story:{pid}") for w in words])
+    return {"ok": True, "read_waiting": sum(1 for x in db.unused_passages("daily")
+                                            if (x.get("meta") or {}).get("read_at"))}
+
+
+# ------------------------------------------------------------------ reading and writing checks
+
+@router.get("/probes")
+def probe_overview():
+    cfg = config.load()
+    rows = db.probes()
+    return {"status": probes.status(rows, cfg, len(db.unused_passages("reading_probe"))),
+            "results": [{"id": r["id"], "kind": r["kind"], "date": r["started_at"],
+                         "title": r["data"].get("title") or r["data"].get("prompt"), **(r["data"].get("result") or {})}
+                        for r in rows if r["ended_at"]],
+            "stats": stats()}
+
+
+@router.post("/probes/reading")
+def start_reading():
+    """An unseen story from the reading-check stock, timed from now."""
+    profile, concepts = learner.readable(), learner._cache["concepts"]
+    if profile is None:
+        return _err(learner.NO_PROFILE, 503)
+    p = next((p for p in db.unused_passages("reading_probe")
+              if content.check_lines([l["japanese"] for l in p["lines"]], profile, concepts).valid), None)
+    if p is None:
+        return _err("No unseen story for a reading check yet: one is made in the background when Claude is reachable.")
+    db.passage_used(p["id"])
+    pid = db.create_probe("reading", p["id"], {"title": p["title"], "lines": p["lines"],
+                                               "questions": p["meta"]["questions"], "lookups": []})
+    return {"probe_id": pid, "title": p["title"], "lines": _story_lines(p, profile)}
+
+
+def _open_probe(pid: int, kind: str):
+    r = db.get_probe(pid)
+    if not r or r["kind"] != kind:
+        return None, _err(f"no {kind} check {pid}", 404)
+    if r["ended_at"]:
+        return None, _err("this check is finished")
+    return r, None
+
+
+@router.post("/probes/{pid}/lookup")
+def probe_lookup(pid: int, body: dict = Body(...)):
+    """A tap during a reading check: counted (and its word left out of the kanji sample)."""
+    r, err = _open_probe(pid, "reading")
+    if err:
+        return err
+    r["data"]["lookups"].append({"item": body.get("item") or "", "kind": body.get("kind")})
+    db.update_probe(pid, r["data"])
+    if body.get("kind") == "meaning":
+        return _gloss(body.get("item") or "", body.get("surface") or "", "")
+    return {"ok": True}
+
+
+@router.post("/probes/{pid}/reading/done")
+def reading_done(pid: int):
+    """Finished reading: the time is taken now. The questions (without their
+    answers) and the kanji words to read come back."""
+    r, err = _open_probe(pid, "reading")
+    if err:
+        return err
+    d = r["data"]
+    if "seconds" not in d:
+        d["seconds"] = time.time() - r["started_at"]
+        skip = {l["item"] for l in d["lookups"] if l.get("item")}
+        d["kanji"] = probes.kanji_sample(d["lines"], learner.readable(), config.load()["reading_probe_kanji"],
+                                         skip=skip)
+        db.update_probe(pid, d)
+    return {"questions": [{"question": q["question"], "options": q["options"]} for q in d["questions"]],
+            "kanji": [k["word"] for k in d["kanji"]]}
+
+
+@router.post("/probes/{pid}/reading/answers")
+def reading_answers(pid: int, body: dict = Body(...)):
+    r, err = _open_probe(pid, "reading")
+    if err:
+        return err
+    d = r["data"]
+    if "seconds" not in d:
+        return _err("finish reading first")
+    chosen = [int(c) if c is not None else -1 for c in body.get("chosen") or []]
+    readings = body.get("readings") or []
+    d.update(chosen=chosen, readings=readings,
+             result=probes.reading_result(d, d["seconds"], chosen, readings))
+    db.update_probe(pid, d, ended=True)
+    return {"result": d["result"],
+            "questions": [{"question": q["question"], "answer": q["options"][q["answer"]],
+                           "right": k < len(chosen) and chosen[k] == q["answer"]} for k, q in enumerate(d["questions"])],
+            "kanji": [{"word": k["word"], "reading": k["reading"], "typed": t,
+                       "right": probes.reading_right(t, k["reading"])}
+                      for k, t in zip(d["kanji"], readings + [""] * len(d["kanji"]))]}
+
+
+@router.post("/probes/writing")
+def start_writing():
+    if learner.profile() is None:
+        return _err(learner.NO_PROFILE, 503)
+    prompt = probes.next_prompt(db.probes("writing"))
+    pid = db.create_probe("writing", None, {"prompt": prompt})
+    return {"probe_id": pid, "prompt": prompt, "seconds": config.load()["writing_probe_s"]}
+
+
+@router.post("/probes/{pid}/writing")
+def finish_writing(pid: int, body: dict = Body(...)):   # sync: the check asks Claude
+    r, err = _open_probe(pid, "writing")
+    if err:
+        return err
+    cfg = config.load()
+    text = (body.get("text") or "").strip()
+    seconds = min(time.time() - r["started_at"], cfg["writing_probe_s"] + 15)   # the clock is the server's
+    check = None
+    if probes.ja_chars(text):
+        client, model = _llm()
+        try:
+            check = writing.check(content.claude_json(client, model, writing.check_system(cfg["writing_probe_max_errors"]),
+                                                      writing.CHECK_SCHEMA),
+                                  text, "", {"ai_role": "a reader of their writing", "setting": r["data"]["prompt"]},
+                                  max_errors=cfg["writing_probe_max_errors"])
+        except Exception:
+            check = None
+    d = {**r["data"], "text": text, "check": check,
+         "result": probes.writing_result(text, seconds, check if probes.ja_chars(text) else {"errors": []},
+                                         learner.readable())}
+    db.update_probe(pid, d, ended=True)
+    return {"result": d["result"], "unchecked": check is None and bool(probes.ja_chars(text)),
+            "answers": writing.answers((check or {}).get("errors") or [], learner.show),
+            "corrected": learner.show(check["corrected"]) if check and check["errors"] else ""}

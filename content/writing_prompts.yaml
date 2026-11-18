@@ -1,0 +1,12 @@
+# Writing check prompts (roleplay/probes.py): everyday topics a beginner can
+# write about with known words. Used in turn, so a prompt comes back only
+# after all the others; English only, so the Japanese is yours.
+prompts:
+  - "Write about what you did last weekend: where you went, with whom, and how it was."
+  - "Describe your morning routine on a workday, from getting up to starting work."
+  - "Write about a place you like in your town: what it is, where it is, and why you like it."
+  - "Write about your family or a friend: who they are, what they do, and what they like."
+  - "Plan a day out with a friend: where you'll go, what time, and what you'll do there."
+  - "Write about food you like and don't like, and what you ate yesterday."
+  - "Describe your room or your home: what's in it and where things are."
+  - "Write about your job or your studies: what you do, and when and where you do it."

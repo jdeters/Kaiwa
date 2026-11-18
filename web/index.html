@@ -52,6 +52,17 @@
         <p>A short scene with a goal. Read your partner's lines and write your replies yourself: mistakes are
           marked for you to fix before the answer is shown.</p></div>
       </div>
+      <div class="mode-card practice" id="card-story">
+        <svg class="icon mode-icon"><use href="/static/icons.svg#clipboard-list"/></svg>
+        <div><h3>Read a story <small>then retell it</small></h3>
+        <p id="story-text">Read the next story at your own pace, tapping any word you need. It's the one you'll
+          retell in your next speaking session.</p></div>
+      </div>
+      <div class="mode-card practice hidden" id="card-rwcheck">
+        <svg class="icon mode-icon"><use href="/static/icons.svg#trending-up"/></svg>
+        <div><h3>Reading &amp; writing check <small>every 14 days</small></h3>
+        <p id="rwcheck-text"></p></div>
+      </div>
       <div id="home-stock" class="sub home-stock"></div>
       <div id="home-last"></div>
 
@@ -118,12 +129,38 @@
       </footer>
     </section>
 
+    <!-- READ A STORY (reading.js) -->
+    <section id="view-story" class="view hidden">
+      <header class="chat-head">
+        <button id="st-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
+        <div class="chat-title"><h2 id="st-title">Read a story</h2><small>Read it, then retell it in your next speaking session</small></div>
+        <div class="chat-tools">
+          <label class="mini-toggle" title="Furigana on every word (off: hidden on words you know, tap to check)"><input type="checkbox" id="st-furigana" checked><span>all ふりがな</span></label>
+        </div>
+      </header>
+      <div class="flu-body"><div id="st-body" class="flu-card rd-body"></div></div>
+    </section>
+
+    <!-- READING & WRITING CHECK (reading.js) -->
+    <section id="view-rwcheck" class="view hidden">
+      <header class="chat-head">
+        <button id="rw-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
+        <div class="chat-title"><h2 id="rw-title">Reading &amp; writing check</h2><small id="rw-sub"></small></div>
+        <div class="chat-tools"><span id="rw-clock" class="rw-clock"></span></div>
+      </header>
+      <div class="flu-body"><div id="rw-body" class="flu-card rd-body"></div></div>
+    </section>
+
     <!-- PROGRESS -->
     <section id="view-progress" class="view hidden">
       <h1><svg class="icon h1-icon"><use href="/static/icons.svg#trending-up"/></svg> Progress</h1>
       <p class="sub">Progress is measured only on stories you've never practised: a progress check every 14 days,
         one telling, no clock, no feedback. Practice sessions improve within themselves; that's not the same thing.</p>
       <div id="progress-checks"></div>
+      <h2 class="sect">Reading and writing</h2>
+      <p class="sub">Measured only in the reading and writing checks every 14 days: an unseen story, and a few
+        minutes of unaided writing. Minutes and message counts aren't progress.</p>
+      <div id="progress-rw"></div>
       <h2 class="sect">Can the numbers be trusted?</h2>
       <div id="progress-trust"></div>
       <h2 class="sect">Practice sessions</h2>
@@ -253,5 +290,6 @@
 <script src="/static/fluency.js"></script>
 <script src="/static/extras.js"></script>
 <script src="/static/roleplay.js"></script>
+<script src="/static/reading.js"></script>
 </body>
 </html>

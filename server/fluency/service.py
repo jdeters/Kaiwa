@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from .. import db, stt, tts
 from ..learner import anki, profile as learner_profile
 from ..learner import service as learner
+from ..roleplay import probes as rp_probes
+from ..roleplay import tracking as rp_tracking
 from . import config, content, extras, feedback, metrics, session, speaking
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,10 +28,14 @@ _refilling = threading.Lock()     # one refill at a time
 # ------------------------------------------------------------------ the stock
 
 def _item_order(profile, concepts) -> list:
-    """Eligible items in speaking-schedule order (due, never spoken, later)."""
+    """Eligible items in speaking-schedule order (due, got wrong in typed
+    roleplay lately, never spoken, later)."""
     pool = content.items(profile, concepts)
     by_id = {t["item"]: t for t in pool}
-    return [by_id[i] for i in speaking.queue(list(by_id), db.cards(), datetime.now(timezone.utc).timestamp())]
+    now = datetime.now(timezone.utc).timestamp()
+    since = now - config.load()["warmup_roleplay_errors_days"] * DAY
+    boost = rp_tracking.unresolved_errors(db.roleplay_events(kinds=("error", "use")), since)
+    return [by_id[i] for i in speaking.queue(list(by_id), db.cards(), now, boost)]
 
 
 def task_today(cfg: dict | None = None) -> dict:
@@ -163,6 +169,20 @@ def refill(client, model: str) -> dict:
                 if p is not None:
                     db.add_passage("probe", p)
                     done["probes"] = done.get("probes", 0) + 1
+            # reading checks draw on their own unseen stories, with comprehension questions
+            qdraft = content.claude_json(client, model, rp_probes.QUESTIONS_SYSTEM, rp_probes.QUESTIONS_SCHEMA)
+            tries = 0
+            while len(db.unused_passages("reading_probe")) < cfg["reading_probes_in_stock"] and tries < 4:
+                tries += 1
+                pool = (order[offset:] + order[:offset])[:pool_size]
+                offset = (offset + cfg["passage_items"]) % max(len(order), 1)
+                p = content.generate_passage(draft, stories, pool, cfg, concepts,
+                                             avoid_titles=db.recent_passage_titles(), log=db.log_generation,
+                                             judge=judge)
+                qs = p and rp_probes.make_questions(qdraft, p)
+                if qs:
+                    db.add_passage("reading_probe", {**p, "meta": {"questions": qs}})
+                    done["reading_probes"] = done.get("reading_probes", 0) + 1
             # guided role-plays: scripted and checked ahead of time, like stories
             draft = content.claude_json(client, model, content.system_prompt(stories, concepts),
                                         content.SCENARIO_SCHEMA)
@@ -243,7 +263,8 @@ def new_session(kind: str = "daily") -> dict:
             task = "retell"                     # no role-play in stock: a story today instead
             warning = (warning + " " if warning else "") + "No role-play in stock yet, so today is a story."
     if task == "retell":
-        for p in sorted(db.unused_passages(kind), key=lambda p: not content.has_cues(p)):   # cued first
+        # cued first; among those, a story you've already read in the reading tool comes first
+        for p in rp_probes.read_first(sorted(db.unused_passages(kind), key=lambda p: not content.has_cues(p))):
             if content.check_lines([l["japanese"] for l in p["lines"]], stories, concepts).valid:
                 passage = p
                 break

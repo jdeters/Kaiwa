@@ -70,7 +70,7 @@ Code: [server/fluency/eligibility.py](server/fluency/eligibility.py), with the e
 The LLM is never on a session's critical path. A background refill (after start-up and after each session) keeps a stock of **retell stories** (`passages_in_stock`, 7) and **warm-up sentences**. A session only takes from the stock, so it runs with no network. When fewer than `stock_warning_below` stories are left, Home says so.
 
 - **Warm-up sentences** come first from your own Core 2000 cards: the card's example sentence, when every word and pattern in it is known. Few qualify yet (most use words you haven't learned), so the rest are generated: short sentences for the items next in your speaking schedule.
-- **Stories** are short monologues about one everyday event, built around a few items (`passage_items`) chosen from a larger pool of weak speaking items (`passage_pool_factor`) so they fit together. Their vocabulary is the wider set roleplay reads from (any graduated Anki card, `roleplay_word_*`), not only the strict speaking set: a story is read and heard before it's told, so recognition is enough for its other words, and the strict set alone (~216 words) made thin stories. Each line carries a cue: an outline note of 2 to 5 English words, not a translation.
+- **Stories** are short monologues about one everyday event, built around a few items (`passage_items`) chosen from a larger pool of weak speaking items (`passage_pool_factor`) so they fit together. Their vocabulary is the wider set roleplay reads from (any graduated Anki card, `roleplay_word_*`), not only the strict speaking set: a story is read and heard before it's told, so recognition is enough for its other words, and the strict set alone (~216 words) made thin stories. Each line carries a cue: an outline note of 2 to 5 English words, not a translation. A story you've read in the reading tool (*Read a story*, ROLEPLAY.md) is the next one retold.
 
 **The validation gate.** Every generated line is tokenized with UniDic. Each content word must be an eligible word, a name in the cast, or a number; each detected grammar pattern an eligible grammar point; plain forms count as grammar, so the polite register is enforced too. A failing draft goes back with its specific problems for a minimal rewrite (`max_repair_attempts`), then is regenerated (`max_regenerations`), then dropped. The prompt lists each word's meaning so homophones aren't swapped (返る for 帰る).
 
@@ -94,7 +94,7 @@ Anki decides what's known; Kaiwa schedules how readily it comes out when spoken.
 
 **You judge correctness; the app judges speed.** Speech recognition is not trusted to say whether you said the right thing (it often has the right sounds in the wrong spelling, and hints would make it hear what you meant). It only times you.
 
-The warm-up serves due items first, then items never spoken, then those due soonest. This schedule is the North Star's low-confidence proposal: watch it, don't assume it.
+The warm-up serves due items first, then words you got wrong in typed roleplay lately (ROLEPLAY.md: order only, never a rating), then items never spoken, then those due soonest. This schedule is the North Star's low-confidence proposal: watch it, don't assume it.
 
 Code: [server/fluency/speaking.py](server/fluency/speaking.py).
 

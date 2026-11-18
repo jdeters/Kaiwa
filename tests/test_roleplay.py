@@ -23,7 +23,7 @@ def _profile():
                                             ("読む", "よむ", "to read"), ("昨日", "きのう", "yesterday"),
                                             ("行く", "いく", "to go"), ("会う", "あう", "to meet"),
                                             ("土曜", "どよう", "Saturday"), ("する", "する", "to do"),
-                                            ("良い", "よい", "good")])]
+                                            ("良い", "よい", "good"), ("犬", "いぬ", "dog")])]
     return Profile({"textbook": "jfbp-r4-kana", "lesson": 10, "phrases": [], "words": words,
                     "grammar": sorted(grammar.concepts_through(grammar.load_textbook("jfbp-r4-kana"), 10))})
 
@@ -329,3 +329,129 @@ def test_roleplay_reads_with_a_wider_known_set_than_speaking():
     cfg = fluency_config.load()
     assert cfg["roleplay_word_min_interval_days"] == 1 and cfg["roleplay_word_min_retrievability"] == 0.0
     assert cfg["roleplay_word_min_interval_days"] < cfg["word_min_interval_days"]
+
+
+# ---------------------------------------------------------------- the speaking warm-up
+
+def test_roleplay_mistakes_move_up_in_the_warm_up_until_written_right():
+    from server.fluency import speaking
+    ev = lambda item, kind, ts, detail="": {"item_id": item, "kind": kind, "ts": ts, "detail": detail}
+    events = [ev("本", "error", 10), ev("犬", "error", 20), ev("犬", "use", 30),     # 犬: fixed since
+              ev("猫", "error", 40), ev("猫", "use", 50, "hint"),                    # with a hint: still open
+              ev("鳥", "error", 1)]                                                  # too long ago
+    assert tracking.unresolved_errors(events, since=5) == ["猫", "本"]
+    cards = {"due": {"due": 0}, "later": {"due": 999}, "本": {"due": 999}}
+    order = speaking.queue(["new", "later", "本", "due", "猫"], cards, now=100, boost=["猫", "本", "x"])
+    assert order == ["due", "猫", "本", "new", "later"]            # due first; boosted before new
+
+
+# ---------------------------------------------------------------- stories and checks (pure parts)
+
+from server.roleplay import probes  # noqa: E402
+
+
+def test_finished_stories_are_retold_first():
+    ps = [{"id": 1, "meta": None}, {"id": 2, "meta": {"read_at": 20}}, {"id": 3, "meta": {"read_at": 10}}]
+    assert [p["id"] for p in probes.read_first(ps)] == [3, 2, 1]
+
+
+def test_kanji_sample_takes_known_kanji_words_and_checks_typed_readings():
+    lines = [{"japanese": "昨日、友達と本を読みました。", "reading": "きのう、ともだちとほんをよみました。"}]
+    sample = probes.kanji_sample(lines, P, 10)
+    assert {k["word"]: k["reading"] for k in sample} == {"昨日": "きのう", "友達": "ともだち", "本": "ほん", "読む": "よむ"}
+    assert len(probes.kanji_sample(lines, P, 10, skip={"本"})) == 3           # looked up during the check
+    assert probes.reading_right("キノウ", "きのう") and not probes.reading_right("きの", "きのう")
+
+
+def test_reading_and_writing_results():
+    data = {"lines": [{"japanese": "昨日、本を読みました。"}],
+            "questions": [{"answer": 1}, {"answer": 0}, {"answer": 3}],
+            "kanji": [{"reading": "きのう"}, {"reading": "ほん"}], "lookups": [{"item": "本"}]}
+    r = probes.reading_result(data, 30, [1, 0, 2], ["きのう", "もと"])
+    assert r == {"seconds": 30, "chars": 9, "chars_per_min": 18.0, "comprehension": 0.67,
+                 "kanji_readings": 0.5, "lookups": 1}
+    w = probes.writing_result("昨日、友達と本を読みました。映画も見ました。", 120,
+                              {"errors": [{}], "corrected": ""}, P)
+    assert w["chars"] == 19 and w["sentences"] == 2 and w["errors"] == 1 and w["errors_per_100"] == 5.3
+    assert w["known_words"] == 6 and w["kanji"] == 9
+    assert probes.writing_result("映画", 60, None, P)["errors"] is None       # couldn't be checked
+
+
+def test_checks_are_due_every_fourteen_days_and_prompts_rotate():
+    cfg = fluency_config.load()
+    now = __import__("time").time()
+    rows = [{"kind": "reading", "ended_at": 1, "started_at": now - 3 * 86400, "data": {}},
+            {"kind": "writing", "ended_at": 1, "started_at": now - 20 * 86400, "data": {"prompt": probes.prompts()[0]}}]
+    st = probes.status(rows, cfg, 2)
+    assert not st["reading"]["due"] and st["writing"]["due"] and st["stock"] == 2
+    assert probes.next_prompt(rows[1:]) == probes.prompts()[1]
+    assert probes.next_prompt([]) == probes.prompts()[0]
+
+
+# ---------------------------------------------------------------- stories and checks (API)
+
+def _story(lines=("昨日、友達と本を読みました。",)):
+    return {"title": "A book", "items": [], "lines": [{"japanese": j, "reading": "", "english": "e", "cue": "a book"}
+                                                       for j in lines]}
+
+
+def test_a_read_story_is_marked_for_retelling_and_logged(flow):
+    pid = db.add_passage("daily", _story())
+    s = _ok(api.story())["story"]
+    assert s["id"] == pid and s["lines"][0]["tokens"]
+    assert _ok(api.story_lookup(pid, {"kind": "meaning", "item": "本", "surface": "本"}))["meaning"] == "book"
+    assert _ok(api.story_done(pid))["read_waiting"] == 1
+    assert db.get_passage(pid)["meta"]["read_at"]
+    assert _ok(api.story())["story"] is None                                      # nothing unread left
+    assert {e["item_id"] for e in db.roleplay_events(kinds=("exposure",))} >= {"友達", "本", "読む"}
+
+
+def test_reading_check_times_asks_and_scores(flow):
+    p = _story()
+    db.add_passage("reading_probe", {**p, "meta": {"questions": [
+        {"question": f"Q{k}", "options": ["a", "b", "c", "d"], "answer": k} for k in range(3)]}})
+    r = _ok(api.start_reading())
+    assert isinstance(api.reading_answers(r["probe_id"], {}), JSONResponse)      # read first
+    api.probe_lookup(r["probe_id"], {"kind": "reading", "item": "本"})
+    d = _ok(api.reading_done(r["probe_id"]))
+    assert "answer" not in d["questions"][0] and "本" not in d["kanji"]           # no answers; looked-up word left out
+    res = _ok(api.reading_answers(r["probe_id"], {"chosen": [0, 1, 0], "readings": ["きのう", "x", "y"]}))
+    assert res["result"]["comprehension"] == 0.67 and res["result"]["lookups"] == 1
+    assert isinstance(api.start_reading(), JSONResponse)                          # the stock is used up
+    assert api.probe_overview()["results"][0]["kind"] == "reading"
+
+
+def test_writing_check_is_scored_and_corrected_afterwards(flow):
+    script, seen = flow
+    r = _ok(api.start_writing())
+    assert r["prompt"] == probes.prompts()[0] and r["seconds"] == 300
+    script["check"] += [{"errors": [{"wrong": "を", "right": "と", "category": "particle", "explanation": "e"}],
+                         "corrected": "友達と本を読みました。"}]
+    res = _ok(api.finish_writing(r["probe_id"], {"text": "友達を本を読みました。"}))
+    assert res["result"]["errors"] == 1 and res["answers"][0]["right"] == "と"
+    assert "at most 10" in seen[-1][1]                                            # more marks than in a reply
+    assert isinstance(api.finish_writing(r["probe_id"], {"text": "x"}), JSONResponse)
+
+
+def test_correction_verdicts_and_stats(flow):
+    script, _ = flow
+    script["scene"] += [SCENE]
+    sid = api.start()["session_id"]
+    script["reply"] += [REPLY("昨日、何をしましたか。")]
+    api.partner_turn(sid)
+    script["check"] += [MARKED]
+    w = api.write(sid, {"text": "友達を映画を見ました。"})
+    ans = api.reveal(w["id"])["first"][0]
+    _ok(api.verdict(w["id"], {"attempt": ans["attempt"], "index": ans["index"], "right": False}))
+    st = api.stats()
+    assert st["corrections_judged"] == 1 and st["corrections_right"] == 0 and st["marked_rate"] == 1.0
+    assert isinstance(api.verdict(w["id"], {"attempt": 5, "index": 0, "right": True}), JSONResponse)
+
+
+def test_saved_words_export_as_an_anki_import_file(flow):
+    assert _ok(api.save({"word": "試合", "reading": "しあい", "meaning": "match", "sentence": "誰の試合"}))["saved"]
+    assert not api.save({"word": "試合"})["saved"]                                 # already waiting
+    out = api.export_saved()
+    body = out.body.decode()
+    assert body.startswith("#separator:tab") and "試合\tしあい\tmatch\t誰の試合" in body
+    assert api.saved()["words"] == [] and api.save({"word": "試合"})["saved"]       # exported: can save again

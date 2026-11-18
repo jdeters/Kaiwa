@@ -50,10 +50,15 @@ def review(card: dict | None, rate: str, now: datetime | None = None) -> tuple[d
     return c.to_dict(), c.due.timestamp()
 
 
-def queue(item_ids: list, cards: dict, now: float) -> list:
-    """item_ids in warm-up order: due (most overdue first), then never spoken
-    (in the given order), then not yet due (soonest first)."""
+def queue(item_ids: list, cards: dict, now: float, boost: list = ()) -> list:
+    """item_ids in warm-up order: due (most overdue first), then boosted (words
+    you got wrong in typed roleplay lately, in the given order), then never
+    spoken (in the given order), then not yet due (soonest first). Boosting
+    only moves an item up; its FSRS card is rated by the warm-up alone."""
     due = sorted((i for i in item_ids if i in cards and cards[i]["due"] <= now), key=lambda i: cards[i]["due"])
-    new = [i for i in item_ids if i not in cards]
-    later = sorted((i for i in item_ids if i in cards and cards[i]["due"] > now), key=lambda i: cards[i]["due"])
-    return due + new + later
+    ids = set(item_ids)
+    up = [i for i in dict.fromkeys(boost) if i in ids and i not in due]
+    rest = [i for i in item_ids if i not in set(up)]
+    new = [i for i in rest if i not in cards]
+    later = sorted((i for i in rest if i in cards and cards[i]["due"] > now), key=lambda i: cards[i]["due"])
+    return due + up + new + later

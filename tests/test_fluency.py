@@ -734,6 +734,7 @@ SCENARIO = {"title": "Weekend", "setting": "a café", "partner": "a friend", "yo
 
 @pytest.fixture
 def env(temp_db, tmp_path, monkeypatch):
+    from server.roleplay import probes as RP
     """The test profile, a fake LLM (stock, feedback), fake recognition (timing), no Anki."""
     p = _profile()
     monkeypatch.setattr(SV, "TMP", str(tmp_path / "tmp"))
@@ -757,6 +758,9 @@ def env(temp_db, tmp_path, monkeypatch):
                 return llm["feedback"]
             if schema is C.SCENARIO_SCHEMA:
                 return SCENARIO
+            if schema is RP.QUESTIONS_SCHEMA:
+                return {"questions": [{"question": f"Q{k}", "options": ["a", "b", "c", "d"], "answer": k}
+                                      for k in range(3)]}
             return SENTENCES if schema is C.SENTENCES_SCHEMA else GOOD_P
         return draft
     monkeypatch.setattr(SV.content, "claude_json", fake_json)
@@ -780,8 +784,11 @@ def test_refill_stocks_passages_and_sentences(env):
     done = SV.refill(None, "m")
     assert done["passages"] == CFG["passages_in_stock"] and done["sentences"] > 0 and "error" not in done
     assert SV.stock_status()["passages"] == CFG["passages_in_stock"] and SV.stock_status()["warning"] is None
-    assert db.generation_stats("passage")["generations"] == CFG["passages_in_stock"] + CFG["probe_passages_in_stock"]
+    assert db.generation_stats("passage")["generations"] == (CFG["passages_in_stock"] + CFG["probe_passages_in_stock"]
+                                                             + CFG["reading_probes_in_stock"])
     assert len(db.unused_passages("probe")) == CFG["probe_passages_in_stock"]     # kept apart for progress checks
+    rp = db.unused_passages("reading_probe")                                    # and for reading checks
+    assert len(rp) == CFG["reading_probes_in_stock"] and len(rp[0]["meta"]["questions"]) == 3
 
 
 def test_refill_reports_an_llm_error_and_keeps_what_is_there(env):
@@ -1344,3 +1351,13 @@ def test_shadowing_uses_only_practised_stories(env):
     SV.new_session()                                               # its story is now practised
     stories = SV.shadow_stories()
     assert len(stories) == 1 and stories[0]["lines"][0]["tokens"]
+
+
+def test_a_story_read_in_the_reading_tool_is_the_next_one_retold(env):
+    SV.refill(None, "m")
+    stock = db.unused_passages("daily")
+    last = stock[-1]["id"]
+    db.set_passage_meta(last, {"read_at": 1.0})
+    db.set_settings({"task_type": "retell"})
+    v = SV.new_session()
+    assert db.get_session(v["session_id"])["passage_id"] == last

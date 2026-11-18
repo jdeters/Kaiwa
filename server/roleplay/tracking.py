@@ -62,6 +62,20 @@ def learner_events(attempts: list, hinted: set, profile: Profile) -> list:
     return out
 
 
+def unresolved_errors(events: list, since: float) -> list:
+    """Words you got wrong in roleplay since `since`, and haven't written
+    correctly (without a hint) after: most recent mistake first."""
+    last_error, last_fine = {}, {}
+    for e in events:
+        if e["ts"] < since:
+            continue
+        if e["kind"] == "error":
+            last_error[e["item_id"]] = max(last_error.get(e["item_id"], 0), e["ts"])
+        elif e["kind"] == "use" and e.get("detail") != "hint":
+            last_fine[e["item_id"]] = max(last_fine.get(e["item_id"], 0), e["ts"])
+    return [w for w, ts in sorted(last_error.items(), key=lambda kv: -kv[1]) if last_fine.get(w, 0) < ts]
+
+
 # ------------------------------------------------------------------ the scene's words
 
 def due_at(record: dict) -> float | None:

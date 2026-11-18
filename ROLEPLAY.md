@@ -2,7 +2,7 @@
 
 The daily session ([FLUENCY.md](FLUENCY.md)) trains **speaking**. Typed roleplay is the other half: you **read** a partner's lines and **write** your own replies, in a short scene with a goal. Typed practice transfers best to written skills and only weakly to speech (Bibauw et al. 2022: d = 0.65 written, 0.29 spoken; Ziegler 2016), so it isn't counted as speaking practice and doesn't touch the speaking schedule.
 
-The design follows the research note "Part 2: Typed roleplay for reading and writing" (2026-11-03). Its central finding: **your own writing matters more than the tutor's text**, so the most urgent changes protect that writing. This file covers what's built (the note's priorities 1 and 2) and what's next.
+The design follows the research note "Part 2: Typed roleplay for reading and writing" (2026-11-03). Its central finding: **your own writing matters more than the tutor's text**, so the most urgent changes protect that writing. Everything the note recommends is built: priorities 1 to 3 and its tracking.
 
 Settings live in [content/fluency.yaml](content/fluency.yaml) under *Typed roleplay*.
 
@@ -72,14 +72,38 @@ The note's key evidence (Peng et al. 2023, 28 learners, posttest two days later)
 
 Reading needs recognition, not the instant retrieval speaking needs, so roleplay uses a wider known set than the fluency gate. Any word whose Anki card has **graduated to review** counts (`roleplay_word_min_interval_days: 1`, `roleplay_word_min_retrievability: 0.0`). Lapses and leeches still exclude a word, and textbook-only words still need a card. Grammar follows the same 14-day lesson rule. On 2026-11-11 that came to 435 words, against 196 for speaking.
 
+## Stories: read it, then retell it
+
+**Read a story** (Home) shows the next story from the speaking loop's stock, the same validated stories, written in the reading set. Read it at your own pace, tap words for their reading or English (logged like roleplay taps), show a line's English, and play a line or the whole story. **Done reading** marks it read, and the next speaking session retells it first (from its outline, three times). It's the note's "use finished stories as retell prompts": you meet the story as input first, then produce it. A story you've read waits until it's retold; nothing is generated on the spot.
+
+## Saved words, for Anki
+
+The word pop-up has **Save**. Saved words wait on the Progress page, and **Download for Anki** gives a tab-separated file Anki imports (File → Import): word, reading, meaning, and the sentence it came from. The note says to send saved words to Anki instead of keeping a separate review queue. Kaiwa never writes to Anki (a test fails if any AnkiConnect write appears), so the import file is how they get there. There's no review queue of its own.
+
+## The reading and writing check (every 14 days)
+
+Progress in reading and writing is judged only here (`rw_probe_every_days`), never from minutes or message counts. Home shows the check when it's due.
+
+- **Reading.** A story you've never seen, from a stock kept apart (`reading_probes_in_stock`, made in the background with three comprehension questions, never shown anywhere else), at the same coverage as everything else (every word known). Furigana is hidden on known words; taps are counted. The clock runs from showing the story to **Done reading**. Then the story is hidden, and you answer the 3 multiple-choice questions in English and type the readings of up to `reading_probe_kanji` (5) of its known kanji words (whole words, dictionary form for verbs and adjectives, not ones you tapped). Scores: characters a minute, % understood, % of kanji readings right, look-ups.
+- **Writing.** An English prompt (`content/writing_prompts.yaml`, in turn) and `writing_probe_s` (5 min) of writing on your own: no hints; romaji → kana and the learned-kanji suggestions stay. The checker marks up to `writing_probe_max_errors` (10) problems. Scores: characters a minute, sentences, mistakes per 100 characters, different known words used, kanji used. The corrections are shown after.
+
+The Progress page charts reading speed, % understood, writing speed and mistakes per 100 characters, one point per check, with a table of every result.
+
+## Roleplay mistakes in the speaking warm-up
+
+A word you got wrong in typed roleplay, and haven't written correctly since (without a hint), moves up in the speaking warm-up for `warmup_roleplay_errors_days` (14): after what's due, before new items. Only words already in the speaking set (the fluency gate) qualify. It only changes the order: the word's speaking card is still rated by the warm-up alone, and nothing goes to Anki.
+
+## Is it working? (the note's open questions)
+
+What's logged answers some of the note's questions directly; the rest need weeks of use.
+
+- **Correction accuracy.** Under every revealed correction: *Right? yes / no*. The Progress page shows how many you've judged and how many were right. The note suggests a first estimate from 50 corrections checked by a teacher or fluent speaker.
+- **Generated Japanese.** The Progress page shows how often the partner's first draft passed, how often the native editor flagged a draft, and how often a fallback line was used. The rejected drafts are kept on each message.
+- **How much help you use.** Replies marked and replies with a hint, as rates.
+- **Coverage, furigana, unaided writing, transfer.** These are comparisons over time: the reading check's speed and understanding at today's 100% coverage, reading with all furigana (the default) or hidden, the writing check with no hints, and whether a story you read comes out more fluently when retold. The logs and checks hold the data; a two-week block of each condition makes the comparison.
+
 ## Stored
 
-`roleplay_sessions` (the scene and its targets), `roleplay_messages` and `roleplay_events` (above). For your replies, `meta.attempts` keeps every version with its errors and corrections, plus `hint` and `revealed`. Partner messages keep their drafts and rejected versions. None of this goes to Anki or the speaking schedule.
+`roleplay_sessions` (the scene and its targets), `roleplay_messages` and `roleplay_events` (above), `saved_words`, and `rw_probes` (each check: what was shown, your answers, the result). For your replies, `meta.attempts` keeps every version with its errors, corrections and your verdicts, plus `hint` and `revealed`. Partner messages keep their drafts and rejected versions. A story's `meta.read_at` marks it read. None of this goes to Anki, and only the warm-up order (above) touches the speaking loop.
 
-## Next (the note's priority 3, not built yet)
-
-- Stories under the same verifier, used as retell prompts in the speaking loop.
-- Reading and writing probes every two weeks (an unseen passage at the same coverage: reading speed, comprehension questions, a sample of known kanji words) in place of minutes and message counts.
-- Roleplay errors as speaking warm-up items (a decision: it touches the speaking schedule).
-
-Code: [server/roleplay/](server/roleplay/) (`partner.py`, `writing.py`, `tracking.py`, `api.py`), [web/roleplay.js](web/roleplay.js). Tests: [tests/test_roleplay.py](tests/test_roleplay.py).
+Code: [server/roleplay/](server/roleplay/) (`partner.py`, `writing.py`, `tracking.py`, `probes.py`, `api.py`), [web/roleplay.js](web/roleplay.js), [web/reading.js](web/reading.js). Tests: [tests/test_roleplay.py](tests/test_roleplay.py).

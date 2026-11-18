@@ -127,3 +127,17 @@ roleplay_pool_words: 8          # …and this many words (due, looked up, got wr
 roleplay_reuse_days: 7          # a word you looked up or got wrong comes back within this
 roleplay_due_window_days: 1     # "due" in Anki: next review within this many days (or overdue)
 roleplay_fresh_sessions: 3      # words a scene was built around rest for this many scenes
+
+# --- Reading and writing checks (ROLEPLAY.md) ----------------------------------
+# Progress in reading and writing is judged only here, never from activity:
+# an unseen story read against the clock, then comprehension questions and a
+# sample of its known kanji words; and a few minutes of unaided writing.
+rw_probe_every_days: 14
+reading_probes_in_stock: 2      # unseen stories kept apart for reading checks (never read elsewhere)
+reading_probe_kanji: 5          # known kanji words from the story whose readings you type
+writing_probe_s: 300            # minutes of unaided writing (no hints; the learned-kanji typing aid stays)
+writing_probe_max_errors: 10    # the check marks up to this many in a writing check (3 in a roleplay reply)
+# Words you got wrong in roleplay, and haven't written correctly since, move up
+# in the speaking warm-up (after what's due) for this many days. Only words
+# already in the speaking set; their FSRS ratings come from the warm-up alone.
+warmup_roleplay_errors_days: 14

@@ -158,6 +158,23 @@ CREATE TABLE IF NOT EXISTS roleplay_events (   -- known words in roleplay (rolep
     ts REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS roleplay_events_item ON roleplay_events(item_id);
+CREATE TABLE IF NOT EXISTS saved_words (       -- words saved while reading, exported for Anki (never written to it)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    word TEXT NOT NULL,
+    reading TEXT,
+    meaning TEXT,
+    sentence TEXT,                 -- where it was met
+    created_at REAL NOT NULL,
+    exported_at REAL
+);
+CREATE TABLE IF NOT EXISTS rw_probes (         -- reading and writing checks, every 14 days (roleplay/probes.py)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,            -- reading | writing
+    passage_id INTEGER,            -- reading: the unseen story
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    data TEXT                      -- JSON: what was shown, answers and results
+);
 CREATE TABLE IF NOT EXISTS generation_log (    -- every generation attempt's outcome
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -313,6 +330,11 @@ def unused_passages(kind: str = "daily") -> list:
     with _conn() as c:
         return [_passage(r) for r in c.execute(
             "SELECT * FROM passages WHERE kind=? AND used_at IS NULL ORDER BY id", (kind,))]
+
+
+def set_passage_meta(passage_id: int, meta: dict):
+    with _conn() as c:
+        c.execute("UPDATE passages SET meta=? WHERE id=?", (_json(meta), passage_id))
 
 
 def get_passage(passage_id: int) -> dict | None:
@@ -624,6 +646,62 @@ def roleplay_events(session_id: int | None = None, kinds: tuple = ()) -> list:
         q += " WHERE " + " AND ".join(where)
     with _conn() as c:
         return [dict(r) for r in c.execute(q + " ORDER BY id", args)]
+
+
+def save_word(word: str, reading: str, meaning: str, sentence: str) -> int | None:
+    """None if the word is already saved and not yet exported."""
+    with _conn() as c:
+        if c.execute("SELECT 1 FROM saved_words WHERE word=? AND exported_at IS NULL", (word,)).fetchone():
+            return None
+        return c.execute("INSERT INTO saved_words (word, reading, meaning, sentence, created_at) VALUES (?,?,?,?,?)",
+                         (word, reading, meaning, sentence, time.time())).lastrowid
+
+
+def saved_words(unexported_only: bool = False) -> list:
+    q = "SELECT * FROM saved_words" + (" WHERE exported_at IS NULL" if unexported_only else "") + " ORDER BY id"
+    with _conn() as c:
+        return [dict(r) for r in c.execute(q)]
+
+
+def mark_exported(ids: list):
+    with _conn() as c:
+        c.executemany("UPDATE saved_words SET exported_at=? WHERE id=?", [(time.time(), i) for i in ids])
+
+
+def delete_saved_word(word_id: int):
+    with _conn() as c:
+        c.execute("DELETE FROM saved_words WHERE id=?", (word_id,))
+
+
+def create_probe(kind: str, passage_id: int | None, data: dict) -> int:
+    with _conn() as c:
+        return c.execute("INSERT INTO rw_probes (kind, passage_id, started_at, data) VALUES (?,?,?,?)",
+                         (kind, passage_id, time.time(), _json(data))).lastrowid
+
+
+def _probe(r) -> dict:
+    return {**dict(r), "data": json.loads(r["data"] or "{}")}
+
+
+def get_probe(pid: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM rw_probes WHERE id=?", (pid,)).fetchone()
+    return _probe(r) if r else None
+
+
+def update_probe(pid: int, data: dict, ended: bool = False):
+    with _conn() as c:
+        c.execute("UPDATE rw_probes SET data=?" + (", ended_at=?" if ended else "") + " WHERE id=?",
+                  (_json(data), time.time(), pid) if ended else (_json(data), pid))
+
+
+def probes(kind: str | None = None) -> list:
+    """Oldest first."""
+    q, args = "SELECT * FROM rw_probes", []
+    if kind:
+        q, args = q + " WHERE kind=?", [kind]
+    with _conn() as c:
+        return [_probe(r) for r in c.execute(q + " ORDER BY id", args)]
 
 
 # ------------------------------------------------------------------ generation health

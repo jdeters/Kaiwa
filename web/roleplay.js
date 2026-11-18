@@ -97,7 +97,8 @@ async function rpPartner() {
     return;
   }
   bubble.innerHTML = rpTokens(m.tokens) + `<div class="trans-line hidden">${esc(m.english || "(no translation)")}</div>`;
-  $$(".tok", bubble).forEach(t => t.addEventListener("click", e => rpTap(e, t, bubble, m.id)));
+  $$(".tok", bubble).forEach(t => t.addEventListener("click",
+    e => rpTap(e, t, bubble, `/api/roleplay/messages/${m.id}/lookup`, $("#messages").classList.contains("rp-all-furigana"))));
   const acts = document.createElement("div");
   acts.className = "msg-actions";
   acts.innerHTML = `<button>${icon("volume-2")} Play</button><button>${icon("turtle")} Slow</button>` +
@@ -126,21 +127,22 @@ function rpTokens(tokens) {
 
 /* first tap on a known word: its reading (all its pieces, 土曜 + 日); the next tap,
    or a tap on any other word: its English. Both are logged as lookups, never Anki grades. */
-async function rpTap(e, tok, bubble, mid) {
+/* scope: the line or story the word is in (its pieces reveal together);
+   url: where the tap is logged and the gloss comes from */
+async function rpTap(e, tok, scope, url, allFurigana) {
   e.stopPropagation();
   const item = tok.dataset.item || "";
-  const all = $("#messages").classList.contains("rp-all-furigana");
-  if (item && !all && tok.classList.contains("rp-known")) {
-    $$(`.tok[data-w="${tok.dataset.w}"]`, bubble).forEach(x => x.classList.remove("rp-known"));
-    api.post(`/api/roleplay/messages/${mid}/lookup`, { kind: "reading", item });
+  if (item && !allFurigana && tok.classList.contains("rp-known")) {
+    $$(`.tok[data-w="${tok.dataset.w}"]`, scope).forEach(x => x.classList.remove("rp-known"));
+    api.post(url, { kind: "reading", item });
     return;
   }
   rpGloss(tok, "…");
-  const r = await api.post(`/api/roleplay/messages/${mid}/lookup`, { kind: "meaning", item, surface: tok.dataset.s })
-    .catch(() => ({}));
-  rpGloss(tok, r.meaning || "(no meaning found)");
+  const r = await api.post(url, { kind: "meaning", item, surface: tok.dataset.s }).catch(() => ({}));
+  rpGloss(tok, r.meaning ? r : "(no meaning found)");
 }
-function rpGloss(tok, text) {
+/* the gloss pop-up: a word's English, with Save (for Anki) */
+function rpGloss(tok, r) {
   let pop = $("#rp-gloss");
   if (!pop) {
     pop = document.createElement("div");
@@ -148,8 +150,18 @@ function rpGloss(tok, text) {
     pop.className = "rp-gloss";
     document.body.appendChild(pop);
     document.addEventListener("click", () => pop.classList.add("hidden"));
+    pop.addEventListener("click", e => e.stopPropagation());
   }
-  pop.textContent = text;
+  if (typeof r === "string") pop.textContent = r;
+  else {
+    pop.innerHTML = `<span>${esc(r.meaning)}</span> <button class="rp-save" title="Save it for an Anki import file">` +
+      `${icon("layers")} Save</button>`;
+    $(".rp-save", pop).addEventListener("click", async ev => {
+      const b = ev.currentTarget;
+      const out = await api.post("/api/roleplay/saved", r).catch(() => ({}));
+      b.outerHTML = out.saved ? `<small>saved (${out.count} waiting for Anki)</small>` : "<small>already saved</small>";
+    });
+  }
   pop.classList.remove("hidden");
   const b = tok.getBoundingClientRect();
   pop.style.left = `${Math.max(8, Math.min(b.left, window.innerWidth - 260))}px`;
@@ -176,11 +188,23 @@ function rpMarked(text, marks) {
 }
 const rpKinds = marks => marks.map(m => `<li>${m.start == null ? "Somewhere: " : ""}<b>${esc(m.label)}</b></li>`).join("");
 
-function rpAnswers(list) {
+/* revealed corrections; with mid, each asks whether it was a real mistake
+   (how often the checker is right is one of the plan's open questions) */
+function rpAnswers(list, mid) {
   return list.map(e => `<div class="fixline">${icon("pencil")} <span class="wrong">${esc(e.wrong)}</span> → ` +
     `<span class="right">${esc(e.right)}</span> <small class="sub">${esc(e.label)}</small>` +
-    `<br><span class="why">${esc(e.explanation || "")}</span></div>`).join("");
+    `<br><span class="why">${esc(e.explanation || "")}</span>` +
+    (mid ? ` <span class="rp-verdict" data-m="${mid}" data-a="${e.attempt}" data-i="${e.index}">Right?` +
+      ` <button data-v="1">yes</button><button data-v="0">no</button></span>` : "") + `</div>`).join("");
 }
+document.addEventListener("click", async e => {
+  const b = e.target.closest(".rp-verdict button");
+  if (!b) return;
+  const v = b.parentElement;
+  await api.post(`/api/roleplay/messages/${v.dataset.m}/verdict`,
+                 { attempt: +v.dataset.a, index: +v.dataset.i, right: b.dataset.v === "1" }).catch(() => {});
+  v.innerHTML = b.dataset.v === "1" ? "✓ noted" : "✗ noted: not a real mistake";
+});
 
 async function rpSubmit() {
   if (rp.busy || rp.ended || !rp.sid) return;
@@ -231,8 +255,8 @@ async function rpRetry(text) {
   if (r.marks && r.marks.length) $(".bubble", div).innerHTML = rpMarked(text, r.marks);
   note.className = `correction ${r.fixed ? "good" : "fix"}`;
   note.innerHTML = r.fixed
-    ? `${icon("check")} Fixed.<div class="rp-was">${rpAnswers(r.first)}</div>`
-    : `Still to fix:${rpAnswers(r.errors)}` + (r.corrected ? `<div class="rp-corrected">${esc(r.corrected)}</div>` : "");
+    ? `${icon("check")} Fixed.<div class="rp-was">${rpAnswers(r.first, id)}</div>`
+    : `Still to fix:${rpAnswers(r.errors, id)}` + (r.corrected ? `<div class="rp-corrected">${esc(r.corrected)}</div>` : "");
   rpAfterRepair();
 }
 
@@ -242,7 +266,7 @@ async function rpReveal() {
   rpComposer(false);
   const r = await api.post(`/api/roleplay/messages/${id}/reveal`).catch(() => ({ error: "offline" }));
   if (r.error) { note.textContent = "⚠️ " + r.error; return rpComposer(true); }
-  note.innerHTML = rpAnswers(r.first) + (r.corrected ? `<div class="rp-corrected">${esc(r.corrected)}</div>` : "");
+  note.innerHTML = rpAnswers(r.first, id) + (r.corrected ? `<div class="rp-corrected">${esc(r.corrected)}</div>` : "");
   rpAfterRepair();
 }
 

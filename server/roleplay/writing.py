@@ -43,11 +43,11 @@ CHECK_SCHEMA = {
     "additionalProperties": False,
 }
 
-CHECK_SYSTEM = """You check a beginner's typed Japanese inside a language app. They are writing \
+_CHECK_TEMPLATE = """You check a beginner's typed Japanese inside a language app. They are writing \
 replies in a roleplay, in polite です／ます style. Find real errors only, not style.
 
 Return JSON:
-- errors: at most 3, most important first. Each:
+- errors: at most {max_errors}, most important first. Each:
   - wrong: the incorrect fragment, copied EXACTLY as the student typed it (same characters, so the app \
 can find it in their text); as short as possible: the particle, the verb, the word.
   - right: the corrected fragment.
@@ -71,6 +71,15 @@ error (word choice).
 - If the message is English or not Japanese, return no errors."""
 
 
+def check_system(max_errors: int = 3) -> str:
+    """The checker's instructions, marking up to max_errors problems (3 in a
+    roleplay reply, more in a writing check)."""
+    return _CHECK_TEMPLATE.replace("{max_errors}", str(max_errors))
+
+
+CHECK_SYSTEM = check_system(3)
+
+
 def check_request(text: str, partner_line: str, scene: dict) -> str:
     who = f"{scene.get('ai_role', '')} ({scene.get('setting', '')})" if scene else "a friend"
     return (f"They are talking to: {who}\n"
@@ -78,11 +87,12 @@ def check_request(text: str, partner_line: str, scene: dict) -> str:
             + f"The student's message: {text}")
 
 
-def check(draft, text: str, partner_line: str = "", scene: dict | None = None) -> dict:
-    """draft(messages) -> dict (the LLM with CHECK_SYSTEM and CHECK_SCHEMA).
+def check(draft, text: str, partner_line: str = "", scene: dict | None = None, max_errors: int = 3) -> dict:
+    """draft(messages) -> dict (the LLM with check_system(max_errors) and CHECK_SCHEMA).
     Returns {errors: [{wrong, right, category, explanation}], corrected}."""
     out = draft([{"role": "user", "content": check_request(text, partner_line, scene or {})}])
-    errors = [e for e in out.get("errors") or [] if e.get("wrong") and e.get("right") != e.get("wrong")][:3]
+    errors = [e for e in out.get("errors") or []
+              if e.get("wrong") and e.get("right") != e.get("wrong")][:max_errors]
     for e in errors:
         if e.get("category") not in CATEGORIES:
             e["category"] = "other"
@@ -109,11 +119,13 @@ def marks(text: str, errors: list) -> list:
     return out
 
 
-def answers(errors: list, show=lambda s: s) -> list:
-    """The revealed answers: [{wrong, right, label, explanation}]. show() puts
-    Japanese into the learner's script (unknown kanji → kana)."""
+def answers(errors: list, show=lambda s: s, attempt: int = 0) -> list:
+    """The revealed answers: [{wrong, right, label, explanation, attempt,
+    index}] (attempt/index: which correction, for the learner's verdict on
+    it). show() puts Japanese into the learner's script (unknown kanji → kana)."""
     return [{"wrong": e["wrong"], "right": show(e["right"]), "label": CATEGORIES[e["category"]],
-             "explanation": e.get("explanation", "")} for e in errors]
+             "attempt": attempt, "index": k, "verdict": e.get("verdict"),
+             "explanation": e.get("explanation", "")} for k, e in enumerate(errors)]
 
 
 # ------------------------------------------------------------------ hints
