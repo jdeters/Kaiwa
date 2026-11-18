@@ -70,9 +70,13 @@ SCENE_SCHEMA = {
         "title": {"type": "string"}, "setting": {"type": "string"}, "ai_role": {"type": "string"},
         "user_role": {"type": "string"}, "goal": {"type": "string"}, "intro": {"type": "string"},
         "key_words": {"type": "array", "items": {"type": "string"}},
+        "steps": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"do": {"type": "string"}, "partner": {"type": "string"}, "learner": {"type": "string"}},
+            "required": ["do", "partner", "learner"], "additionalProperties": False}},
         "targets": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["title", "setting", "ai_role", "user_role", "goal", "intro", "key_words", "targets"],
+    "required": ["title", "setting", "ai_role", "user_role", "goal", "intro", "key_words", "steps", "targets"],
     "additionalProperties": False,
 }
 
@@ -144,6 +148,12 @@ saying what they want to tell or ask. English only: never give the Japanese word
 - key_words: EVERY Japanese word (dictionary form) the conversation will need for the place, things, \
 events and actions it's about, e.g. ["本屋", "本", "買う"]; a soccer game needs 試合 as well as \
 サッカー. List them even if they're not in the vocabulary: unknown ones send the scene back.
+- steps: the conversation's plan, 2 to 4 steps in order, one per thing the goal needs (find out X, \
+tell Y, agree on Z). Each: do = what the learner does, in English; partner = the partner's Japanese line \
+that opens that step (a question or remark the learner answers); learner = a short Japanese line the \
+learner could write for it. Both Japanese lines may use ONLY the vocabulary and grammar above, and the \
+partner lines must not contain the word targets (the learner says those). If a part of the goal can't be \
+said with this vocabulary, change the goal, not the words.
 - targets: the ids you chose, exactly as listed"""
 
 
@@ -155,18 +165,25 @@ def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: li
     rng = rng or random.Random()
     messages = [{"role": "user", "content": scene_request(pool, list(recent), rng)}]
     best = None
+    words = {t["item"] for t in pool if t["kind"] == "word"}
     for _ in range(attempts):
         scene = draft(messages)
         unknown = [w for w in scene.get("key_words") or []
                    if any(v.kind == "vocab" for v in validator.validate(w, profile, concepts).violations)]
-        if best is None or len(unknown) < len(best[1]):
-            best = (scene, unknown)
-        if not unknown:
+        problems = step_problems(scene.get("steps"), profile, concepts, words & set(scene.get("targets") or ()))
+        if best is None or len(unknown) + len(problems) < best[1]:
+            best = (scene, len(unknown) + len(problems))
+        if not unknown and not problems:
             break
+        why = []
+        if unknown:
+            why.append("The learner doesn't know these key words: " + "、".join(unknown) + ".")
+        if problems:
+            why.append("These step lines can't be used:\n" + "\n".join(f"- {p}" for p in problems))
         messages += [{"role": "assistant", "content": json.dumps(scene, ensure_ascii=False)},
-                     {"role": "user", "content": "The learner doesn't know these key words: "
-                      + "、".join(unknown) + ". Design a different situation that doesn't need them, "
-                      "with the same JSON fields."}]
+                     {"role": "user", "content": " ".join(why) + " Design the scene again so every key word "
+                      "is known and every step can be said with the vocabulary and grammar above (change "
+                      "the situation or the goal if needed), with the same JSON fields."}]
     scene = dict(best[0])
     scene.pop("key_words", None)
     picked = set(scene.pop("targets", None) or ())
@@ -175,6 +192,20 @@ def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: li
     if focus and not any(t.get("focus") for t in targets):     # this week's grammar is always a target
         targets = [focus[0]] + targets[:MAX_TARGETS - 1]
     return scene, targets
+
+
+def step_problems(steps, profile: Profile, concepts: dict, word_targets: set) -> list:
+    """Why a scene's steps can't be used: a missing plan, a line outside the
+    learner's Japanese, or a partner line that gives away a word target."""
+    if not steps or len(steps) < 2:
+        return ["the plan needs 2 to 4 steps"]
+    out = []
+    for k, st in enumerate(steps, 1):
+        for who in ("partner", "learner"):
+            r = validator.validate(st.get(who) or "", profile, concepts)
+            out += [f"step {k} {who} 「{st.get(who)}」: {v}" for v in r.violations]
+        out += [f"step {k} partner: {v}" for v in _target_violations(st.get("partner") or "", profile, word_targets)]
+    return out
 
 
 def scene_prompt(scene: dict, targets: list, name: str = "") -> str:
@@ -187,6 +218,12 @@ def scene_prompt(scene: dict, targets: list, name: str = "") -> str:
              "Greet as fits the scene's setting, and only in your first line."]
     if name:
         lines.append(f"The learner's name is {name}.")
+    if scene.get("steps"):
+        lines.append("PLAN, in order. Open each step with its line (or something close to it, fitting what "
+                     "was just said). When the learner has done a step, react briefly and move on to the next: "
+                     "never ask again what they've already answered. After the last step, wrap the scene up "
+                     "in a line or two and say goodbye as fits the scene.")
+        lines += [f"{k}. {st['do']} — open with: {st['partner']}" for k, st in enumerate(scene["steps"], 1)]
     if targets:
         lines.append("PRACTICE TARGETS, things the learner knows and should get to write. Create natural "
                      "chances for them, one at a time: a question whose natural answer uses one. Never "
@@ -279,13 +316,23 @@ def edited(editor, scene: dict, conversation: list, line: dict) -> list:
     return [f"[editor] 「{b['sentence']}」: {b.get('why', '')}" for b in out.get("bad") or [] if b.get("sentence")]
 
 
+def next_step_line(scene: dict | None, conversation: list, profile: Profile, avoid: set) -> str | None:
+    """The first plan step's partner line not said yet (or a target given away)."""
+    said = " ".join(m["content"] for m in conversation if m["role"] == "assistant")
+    return next((st["partner"] for st in (scene or {}).get("steps") or ()
+                 if st.get("partner") and st["partner"] not in said
+                 and not _target_violations(st["partner"], profile, avoid)), None)
+
+
 def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set = frozenset(),
          max_drafts: int = 3, editor=None, scene: dict | None = None) -> dict:
     """One partner line. draft(messages) -> {japanese, reading, english} (the LLM
     with the partner's system prompts). A draft that passes the validator goes to
     the native-editor check (editor; None skips it): known words can still make
-    nonsense (誰のサッカー). Returns {japanese, reading, english, drafts, rejected,
-    salvaged}."""
+    nonsense (誰のサッカー). When no draft passes, the valid sentences are kept,
+    and if they hold no question, the next plan step's line carries the scene
+    on (checked when the scene was designed). Returns {japanese, reading,
+    english, drafts, rejected, salvaged}."""
     drafts = []
     for _ in range(max_drafts):
         extra = [{"role": "assistant", "content": json.dumps({k: drafts[-1][k] for k in REPLY_SCHEMA["required"]},
@@ -313,16 +360,18 @@ def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set
                 "drafts": len(drafts), "rejected": rejected, "salvaged": False}
     flagged = {v.split("「", 1)[1].split("」", 1)[0] for d in drafts for v in d["violations"]
                if v.startswith("[editor]")}
-    text = salvage(sorted(drafts, key=lambda d: len(d["violations"])), profile, concepts, avoid, flagged)
+    text = salvage(sorted(drafts, key=lambda d: len(d["violations"])), profile, concepts, avoid, flagged,
+                   next_step_line(scene, conversation, profile, avoid))
     return {"japanese": text, "reading": "", "english": "", "drafts": len(drafts), "rejected": rejected,
             "salvaged": True}
 
 
 def salvage(drafts: list, profile: Profile, concepts: dict, avoid: set = frozenset(),
-            flagged: set = frozenset()) -> str:
-    """Valid sentences from the least-bad draft, plus a valid question from
-    another draft if it has none; そうですか。 if nothing passes. Sentences the
-    native editor flagged are never kept."""
+            flagged: set = frozenset(), step_line: str | None = None) -> str:
+    """Valid sentences from the least-bad draft, plus, if they hold no
+    question, a valid question from another draft, else the next plan step's
+    line (step_line), so the scene keeps moving; そうですか。 only if nothing
+    else is left. Sentences the native editor flagged are never kept."""
     norm = lambda x: x.strip().rstrip("。？?！!")
     bad = {norm(p) for f in flagged for p in re.findall(r"[^。！？!?]+[。！？!?]?", f)}   # a flag may span sentences
     def ok_sentences(d):
@@ -336,4 +385,6 @@ def salvage(drafts: list, profile: Profile, concepts: dict, avoid: set = frozens
         q = next((s for d in drafts[1:] for s in ok_sentences(d) if is_q(s) and s not in keep), None)
         if q:
             keep.append(q)
+        elif step_line:
+            keep = keep[:1] + [step_line]          # a short reaction, then the next step
     return "".join(keep) or "そうですか。"

@@ -387,6 +387,7 @@ def _numeral(s: str) -> bool:
 class Profile:
     def __init__(self, snapshot: dict):
         self.snapshot = snapshot
+        self._kana_words = None          # reading → id of kana-only words, for word_spans (built on first use)
         self.grammar = set(snapshot["grammar"])
         self.lemmas = {w["lemma"]: w for w in snapshot["words"] if not w["lemma"].startswith("reading:")}
         self.readings = {}
@@ -499,7 +500,13 @@ class Profile:
 
     def word_spans(self, toks: list) -> list[tuple[int, int, str]]:
         """(start, end, word id) for each tracked word in toks; a compound entry
-        the tokenizer splits (土曜日 → 土曜 + 日) is one word."""
+        the tokenizer splits (土曜日 → 土曜 + 日) is one word, and so is a
+        kana-only word whose reading the tokenizer splits (レインコート → レイン +
+        コート, which would otherwise match レーン and コート)."""
+        if self._kana_words is None:
+            self._kana_words = {w["reading"]: w["lemma"] for w in self.snapshot["words"]
+                                if w["lemma"].startswith("reading:") and len(w.get("reading") or "") > 2}
+        hira = lambda t: "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in t.kana or "")
         out, i = [], 0
         while i < len(toks):
             for parts, lemma in self.compounds:
@@ -508,6 +515,12 @@ class Profile:
                     i += len(parts)
                     break
             else:
+                run = next(((n, self._kana_words[k]) for n in (4, 3, 2) if i + n <= len(toks)
+                            and (k := "".join(hira(t) for t in toks[i:i + n])) in self._kana_words), None)
+                if run:
+                    out.append((i, i + run[0], run[1]))
+                    i += run[0]
+                    continue
                 wid = self.word_id(toks[i])
                 if wid:
                     out.append((i, i + 1, wid))

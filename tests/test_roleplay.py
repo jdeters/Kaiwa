@@ -193,9 +193,11 @@ def flow(tmp_path, monkeypatch):
     return script, seen
 
 
+STEPS = [{"do": "Say what you did", "partner": "昨日、何をしましたか。", "learner": "映画を見ました。"},
+         {"do": "Say what else", "partner": "本も読みましたか。", "learner": "はい、本も読みました。"}]
 SCENE = {"title": "Weekend plans", "setting": "A phone call.", "ai_role": "a friend", "user_role": "you",
          "goal": "Tell them about the film.", "intro": "Tell your friend what you did.",
-         "key_words": ["映画"], "targets": ["映画"]}
+         "key_words": ["映画"], "targets": ["映画"], "steps": STEPS}
 REPLY = lambda j: {"japanese": j, "reading": "", "english": "…"}
 CLEAN = {"errors": [], "corrected": ""}
 MARKED = {"errors": [{"wrong": "を", "right": "と", "category": "particle", "explanation": "with a friend: と"}],
@@ -340,7 +342,7 @@ def test_this_weeks_grammar_leads_the_pool_even_after_the_last_scene_used_it():
 
 def test_a_scene_always_includes_one_of_this_weeks_grammar():
     G = {"kind": "grammar", "item": "existence.arimasu_imasu", "label": "あります", "meaning": "", "focus": True}
-    draft, calls = _drafter({**SCENE, "targets": ["映画"]})
+    draft, calls = _drafter({**SCENE, "targets": ["映画"], "steps": STEPS})
     scene, targets = partner.design_scene(draft, P, CONCEPTS, [G, W("映画"), W("友達")])
     assert targets[0]["item"] == "existence.arimasu_imasu" and "class just taught" in calls[0][0]["content"]
 
@@ -522,3 +524,32 @@ def test_new_chapters_grammar_stays_out_of_speaking_until_it_passes_the_gate(mon
     # roleplay reads and writes it as soon as the chapter is completed
     rcfg = {**fluency_config.load(), "grammar_min_days_since_chapter": 0}
     assert "particle.ga.subject" in set(learner._cut(Profile(snap), rcfg, "readable")[0].grammar)
+
+
+def test_a_scene_whose_steps_cant_be_said_is_redesigned():
+    bad = {**SCENE, "steps": [{"do": "Ask the season", "partner": "季節はいつですか。", "learner": "夏です。"},
+                              {"do": "Say the film", "partner": "映画を見ましたか。", "learner": "はい。"}]}
+    draft, calls = _drafter(bad, SCENE)
+    scene, _ = partner.design_scene(draft, P, CONCEPTS, [W("映画"), W("友達")])
+    assert scene["steps"] == STEPS and len(calls) == 2
+    why = calls[1][-1]["content"]
+    assert "季節" in why and "step 2 partner" in why                 # unknown word; gives the target 映画 away
+    assert partner.step_problems([STEPS[0]], P, CONCEPTS, set()) == ["the plan needs 2 to 4 steps"]
+
+
+def test_the_plan_reaches_the_partner_and_a_dead_end_turn_takes_the_next_step():
+    assert "PLAN, in order" in partner.scene_prompt(SCENE, []) and "本も読みましたか。" in partner.scene_prompt(SCENE, [])
+    draft, _ = _drafter({"japanese": "そうですか。季節はいつですか。", "reading": "", "english": ""})
+    conv = [{"role": "user", "content": partner.OPENER}, {"role": "assistant", "content": "昨日、何をしましたか。"},
+            {"role": "user", "content": "映画を見ました。"}]
+    t = partner.turn(draft, P, CONCEPTS, conv, scene=SCENE)
+    assert t["salvaged"] and t["japanese"] == "そうですか。本も読みましたか。"     # step 1 was said: step 2 next
+
+
+def test_a_kana_word_the_tokenizer_splits_is_one_word():
+    snap = {**P.snapshot, "words": P.snapshot["words"] + [
+        {"lemma": "reading:れいんこーと", "reading": "れいんこーと", "text": "レインコート", "meaning": "raincoat",
+         "tier": "familiar", "source": "t", "lesson": None, "cards": [{"id": 50}]}]}
+    p = Profile(snap)
+    assert tracking.words_in("レインコートはどうですか。", p) == ["reading:れいんこーと"]
+    assert partner._target_violations("レインコートはどうですか。", p, {"reading:れいんこーと"})
