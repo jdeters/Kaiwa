@@ -54,6 +54,29 @@
       </div>
       <div id="home-stock" class="sub home-stock"></div>
       <div id="home-last"></div>
+
+      <h2 class="sect">Extras <small class="sub">optional, never graded</small></h2>
+      <div class="mode-cards">
+        <div class="mode-card extra" id="card-shadow">
+          <svg class="icon mode-icon"><use href="/static/icons.svg#mic-vocal"/></svg>
+          <h3>Shadowing</h3><p>Speak along with a story you've practised, line by line, and hear yourself after the model.</p>
+        </div>
+        <div class="mode-card extra" id="card-accent">
+          <svg class="icon mode-icon"><use href="/static/icons.svg#waves"/></svg>
+          <h3>Pitch accent <small id="accent-progress"></small></h3><p>Six short sessions: hear which syllable is high,
+            then see your pitch beside the model's.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- EXTRAS: shadowing, pitch accent -->
+    <section id="view-extras" class="view hidden">
+      <header class="chat-head">
+        <button id="ex-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
+        <div class="chat-title"><h2 id="ex-title">Extras</h2><small class="sub">Practice only: nothing here is scored or kept.</small></div>
+        <div class="chat-tools"><span id="ex-level" class="flu-level" title="Microphone level"><span></span></span></div>
+      </header>
+      <div class="flu-body"><div id="ex-body" class="flu-card"></div></div>
     </section>
 
     <!-- SESSION -->
@@ -228,6 +251,7 @@
 <script src="/static/wanakana.min.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/fluency.js"></script>
+<script src="/static/extras.js"></script>
 <script src="/static/roleplay.js"></script>
 </body>
 </html>

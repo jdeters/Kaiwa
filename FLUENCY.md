@@ -156,6 +156,27 @@ The pauses are found automatically, and where each one falls (inside a clause or
 
 Code: [server/fluency/service.py](server/fluency/service.py) (`progress`, `calibration_*`), [web/app.js](web/app.js).
 
+## Extras: shadowing and pitch accent (optional, never graded)
+
+Short supplements beside the core loop; the North Star rates their evidence low to moderate and says not to grade them. Home → Extras.
+
+**Shadowing.** One of the stories you've already practised, line by line: play it (or slower, 0.8×), say it along with the model or right after, and record yourself to hear the model and then you. Nothing is scored or kept.
+
+**Pitch accent, six short sessions** (`accent_module_sessions`; Hirano-Cook 2011 found six 30-minute sessions improved perception and production). Perception comes first:
+
+1. **Hear and choose** (`accent_perception_items`, 10): a known word in the phrase 「〜があります」, and its pattern to pick, drawn as high and low dots over its morae and the particle: flat (平板), high start (頭高), drop inside (中高) or drop after (尾高, heard only on the particle). Every kind comes up in a session. Then the answer.
+2. **Say it** (`accent_production_items`, 5): the word with its pattern, the model, and your own pitch contour drawn beside the model's, each relative to its own voice's middle so a man's voice and the model's share a scale. Not scored: automatic feedback on prosody is weakest exactly here (Ngo et al. 2024).
+
+**The model voice is verified, word by word** (the North Star: verify synthetic model audio for accent before relying on it):
+
+- UniDic's accent type and VOICEVOX's accent must agree.
+- The pitch VOICEVOX will synthesize must then fall where that accent says. Its intonation can blur an accent; one mora of peak delay is allowed, as in natural speech. The rendered audio follows this plan closely (checked on 11 words).
+- With voice 2 (`accent_voice`), 113 of 142 dictionary-agreed known words pass; the rest are never used. Each word is checked once per voice. The background refill checks ahead; a first session checks just enough words to start.
+
+Pitch is tracked with YIN (de Cheveigné & Kawahara 2002) in numpy: no new dependency.
+
+Code: [server/fluency/extras.py](server/fluency/extras.py), [web/extras.js](web/extras.js).
+
 ## When something fails
 
 A session always finishes. Each failure is noted in the session record and shown.
@@ -170,8 +191,8 @@ A session always finishes. Each failure is noted in the session record and shown
 
 ## Data
 
-SQLite (`data/kaiwa.db`): speaking cards, sentences, passages (daily and probe stories, role-play scenarios with their goal card in `meta`), turns (each role-play answer), sessions (daily and probe), warm-up reviews, deliveries (an English baseline is a delivery with `language: en`), feedback, calibration marks, generation log. A database from before this design is archived on first start (`kaiwa-archive-YYYYMMDD.db`), keeping your name and settings.
+SQLite (`data/kaiwa.db`): speaking cards, sentences, passages (daily and probe stories, role-play scenarios with their goal card in `meta`), turns (each role-play answer), accent words and sessions (the pitch-accent module), sessions (daily and probe), warm-up reviews, deliveries (an English baseline is a delivery with `language: en`), feedback, calibration marks, generation log. A database from before this design is archived on first start (`kaiwa-archive-YYYYMMDD.db`), keeping your name and settings.
 
 ## Coming next
 
-From the plan: optional **shadowing and pitch-accent** drills, ungraded. Open questions the logs can answer later: whether monologue fluency carries into the role-plays, and whether progress checks should include a role-play as well as a story.
+The plan is built. Open questions the logs can answer from here: whether monologue fluency carries into the role-plays, whether progress checks should include a role-play as well as a story, whether the speaking schedule beats Anki's alone, and whether shrinking time is what moves speed.

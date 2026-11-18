@@ -98,6 +98,14 @@ calibration_clips_target: 20    # hand-checked clips before the trends are calle
 calibration_trust: 0.8          # agreement needed (an automatic pause script correlating > .8 with manual
                                 # measures is the usual bar; Zhang et al. 2023)
 
+# --- Optional supplements: shadowing and pitch accent (never graded) ----------
+# Low-to-moderate evidence (the North Star): short drills beside the core loop.
+# Pitch accent: six short sessions, perception first (Hirano-Cook 2011).
+accent_module_sessions: 6
+accent_perception_items: 10
+accent_production_items: 5
+accent_voice: 2                 # VOICEVOX speaker for models: 113 of 142 known words verified (vs 105 for 8)
+
 # --- Measurement --------------------------------------------------------------
 pause_min_ms: 250               # the common silent-pause threshold in the fluency literature
 

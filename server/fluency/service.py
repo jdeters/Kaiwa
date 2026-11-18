@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from .. import db, stt, tts
 from ..learner import anki, profile as learner_profile
 from ..learner import service as learner
-from . import config, content, feedback, metrics, session, speaking
+from . import config, content, extras, feedback, metrics, session, speaking
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CLIPS = os.path.join(ROOT, "data", "clips")
@@ -179,6 +179,11 @@ def refill(client, model: str) -> dict:
                     done["scenarios"] = done.get("scenarios", 0) + 1
         except Exception as e:                  # no network, no credits: what's in stock still works
             done["error"] = str(e)[:300]
+        if tts.voicevox_up():                   # pitch-accent words, verified ahead (no LLM involved)
+            try:
+                done["accent_words"] = len(accent_verified(cfg))
+            except Exception:
+                pass
         return done
     finally:
         _refilling.release()
@@ -740,3 +745,85 @@ def _roleplay_feedback(sid: int, row: dict, d: dict, client, model: str, cfg: di
             "median_latency_ms": d["metrics"].get("median_latency_ms"),
             "mid_clause_pauses_per_min": d["metrics"].get("mid_clause_pauses_per_min"),
             "pause_count": d["metrics"].get("pause_count"), "speaking_time_s": d["metrics"].get("speaking_time_s")}
+
+
+# ------------------------------------------------------------------ extras: shadowing, pitch accent
+
+def shadow_stories() -> list:
+    """Stories you've already practised, most recent first: shadowing works on
+    known material."""
+    return [{"id": p["id"], "title": p["title"],
+             "lines": [{"japanese": l["japanese"], "english": l.get("english", ""),
+                        "tokens": ruby(l["japanese"], l.get("reading"))} for l in p["lines"]]}
+            for p in db.used_passages("daily")]
+
+
+def accent_verified(cfg: dict | None = None, enough: int | None = None) -> dict:
+    """{word: (accent, morae)} for known words of two or more morae (one mora
+    can't show most patterns) whose accent is verified for the model voice;
+    each word is checked once. enough: stop checking new words once this
+    many are verified (a session needn't wait for all; the refill checks the rest)."""
+    cfg = cfg or config.load()
+    speaker = cfg["accent_voice"]
+    profile, concepts = learner.eligible(), learner._cache["concepts"]
+    words = [t["label"] for t in content.items(profile, concepts) if t["kind"] == "word"]
+    cache = db.accent_words(speaker)
+    known = [w for w in words if w in cache] + [w for w in words if w not in cache]   # checked ones first
+    got = extras.verify_words(known, speaker, cache, lambda w, a, m: db.set_accent_word(w, speaker, a, m),
+                              enough=enough)
+    return {w: v for w, v in got.items() if v[1] >= 2}
+
+
+def accent_status(cfg: dict | None = None) -> dict:
+    cfg = cfg or config.load()
+    done = [s for s in db.accent_sessions() if s["ended_at"]]
+    rows = []
+    for s in done:
+        items, answers = s["items"]["perception"], s["answers"]
+        rows.append({"n": len(rows) + 1, "date": s["started_at"], "heard": len(answers),
+                     "right": sum(1 for k, a in answers.items() if items[int(k)]["kind"] == a)})
+    checked = db.accent_words(cfg["accent_voice"])
+    return {"done": len(done), "of": cfg["accent_module_sessions"], "sessions": rows,
+            "voice_up": tts.voicevox_up(), "words_verified": sum(1 for a, _ in checked.values() if a is not None),
+            "words_checked": len(checked)}
+
+
+def start_accent(rng=None) -> dict:
+    import random
+    cfg = config.load()
+    if not tts.voicevox_up():
+        raise ValueError("the pitch-accent drills need VOICEVOX running (the model voice)")
+    need = cfg["accent_perception_items"] + cfg["accent_production_items"]
+    words = accent_verified(cfg, enough=3 * need)       # enough to choose a balanced session from
+    if not words:
+        raise ValueError("no words with a verified accent yet")
+    items = extras.build_session(words, cfg["accent_perception_items"], cfg["accent_production_items"],
+                                 rng or random.Random())
+    for it in items["perception"] + items["production"]:
+        it["tokens"] = ruby(it["word"])
+    sid = db.add_accent_session(cfg["accent_voice"], items)
+    return {"id": sid, "speaker": cfg["accent_voice"], "carrier": extras.CARRIER, **items,
+            "status": accent_status(cfg)}
+
+
+def accent_answer(sid: int, index: int, kind: str) -> dict:
+    s = db.get_accent_session(sid)
+    if not s or not 0 <= index < len(s["items"]["perception"]):
+        raise ValueError("no such item")
+    s["answers"][str(index)] = kind
+    db.update_accent_session(sid, answers=s["answers"])
+    right = s["items"]["perception"][index]["kind"]
+    return {"right": right, "correct": kind == right}
+
+
+def accent_finish(sid: int) -> dict:
+    db.update_accent_session(sid, ended=True)
+    return accent_status()
+
+
+def accent_model(word: str, speaker: int) -> bytes | None:
+    """The model: the word in its carrier phrase, in the verified voice (cached by tts)."""
+    try:
+        return tts.synthesize(word + extras.CARRIER, f"vv:{speaker}", 1.0, 1.0)
+    except Exception:
+        return None

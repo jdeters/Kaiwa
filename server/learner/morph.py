@@ -26,6 +26,7 @@ class Tok:
     start: int      # char offsets in the analyzed text
     end: int
     pos3: str = ""  # finer class: 人名 / 地名 / 組織名, 助数詞可能, 副詞可能 …
+    atype: str = "" # Tokyo accent type(s): "0" flat, "1" high start, "2"… (pitch accent drills)
 
     @property
     def content(self) -> bool:
@@ -72,6 +73,6 @@ def tokenize(text: str) -> list[Tok]:
             lform=kata_to_hira(_f(f.lForm)),
             kana=kata_to_hira(_f(f.kana) or w.surface),
             ctype=_f(f.cType), cform=_f(f.cForm),
-            start=start, end=end, pos3=_f(f.pos3),
+            start=start, end=end, pos3=_f(f.pos3), atype=_f(getattr(f, "aType", "")),
         ))
     return out

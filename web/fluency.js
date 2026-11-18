@@ -524,10 +524,11 @@ function fluMicClose() {
 
 /* the mic meter in the header: you can see it's hearing you */
 function fluMeter(rms, recording) {
-  const el = $("#flu-level");
-  el.classList.toggle("rec", recording);
   const db = rms > 0 ? 20 * Math.log10(rms) : -100;                 // −60 dB … 0 dB → 0 … 100%
-  el.firstElementChild.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`;
+  document.querySelectorAll(".flu-level").forEach(el => {          // the session's and the extras' meters
+    el.classList.toggle("rec", recording);
+    el.firstElementChild.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`;
+  });
 }
 
 /* record from now until fluRecStop() or the hard limit; resolves with

@@ -604,3 +604,22 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .flu-line.partner { background: var(--indigo-soft); align-self: flex-start; max-width: 90%; }
 .flu-line.you { align-self: flex-end; background: var(--green-soft); }
 .btn.primary kbd { color: inherit; border-color: rgba(255, 255, 255, .6); }
+
+/* extras: shadowing, pitch accent */
+.mode-card.extra .mode-icon { color: var(--indigo); }
+.mode-card.extra small { color: var(--sub); font-weight: 500; font-size: .8rem; }
+.ex-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.ex-options { display: flex; flex-wrap: wrap; gap: 10px; }
+.ex-opt { flex-direction: column; gap: 4px; padding: 10px 14px; }
+.ex-opt.right { background: var(--green-soft); border-color: var(--green); }
+.ex-opt.wrong { background: var(--accent-soft); border-color: var(--accent); }
+.ex-pattern path { fill: none; stroke: var(--indigo); stroke-width: 2; }
+.ex-pattern circle { fill: var(--indigo); }
+.ex-pattern circle.particle { fill: var(--panel); stroke: var(--indigo); stroke-width: 2; }
+.ex-contour .series.model { stroke: var(--indigo); }
+.ex-contour .series.mine { stroke: var(--amber); }
+.ex-legend { display: flex; gap: 16px; font-size: .8rem; color: var(--sub); }
+.ex-legend span::before { content: ""; display: inline-block; width: 14px; height: 3px; border-radius: 2px;
+  margin-right: 6px; vertical-align: middle; }
+.ex-legend .model::before { background: var(--indigo); }
+.ex-legend .mine::before { background: var(--amber); }

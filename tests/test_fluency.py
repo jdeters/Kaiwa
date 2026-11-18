@@ -1237,3 +1237,110 @@ def test_a_new_session_clears_audio_left_by_unfinished_ones(env):
     assert os.path.exists(SV._tmp_turn(sid, 0))                  # walked away mid-run…
     SV.new_session()
     assert not os.path.exists(SV._tmp_turn(sid, 0))              # …gone when the next one starts
+
+
+# ---------------------------------------------------------------- extras: pitch accent (never graded)
+
+from server.fluency import extras as X                          # noqa: E402
+
+
+@pytest.mark.parametrize("kana,morae", [("キョウ", ["キョ", "ウ"]), ("コーヒー", ["コ", "ー", "ヒ", "ー"]),
+                                        ("がっこう", ["ガ", "ッ", "コ", "ウ"]), ("シャシン", ["シャ", "シ", "ン"])])
+def test_morae_split(kana, morae):
+    assert X.split_morae(kana) == morae
+
+
+@pytest.mark.parametrize("accent,morae,kind_,pat", [
+    (0, 2, "heiban", "LHH"), (1, 2, "atamadaka", "HLL"), (2, 2, "odaka", "LHL"),
+    (2, 3, "nakadaka", "LHLL"), (3, 4, "nakadaka", "LHHLL"), (0, 4, "heiban", "LHHHH")])
+def test_accent_kinds_and_patterns(accent, morae, kind_, pat):
+    assert X.kind(accent, morae) == kind_ and "".join(X.pattern(accent, morae)) == pat
+
+
+def test_a_two_mora_word_has_no_drop_inside():
+    assert X.possible_kinds(2) == ["heiban", "atamadaka", "odaka"]
+    assert X.possible_kinds(3) == list(X.KINDS)
+
+
+def test_an_accent_is_used_only_when_both_dictionaries_agree():
+    assert X.verified((2, 2), (2, 3)) == 2                       # 橋: drop after the word
+    assert X.verified((0, 2), (3, 3)) == 0                       # 端: VOICEVOX marks flat at the phrase's end
+    assert X.verified((1, 2), (2, 3)) is None                    # disagree
+    assert X.verified((1, 2), (1, 4)) is None                    # a different word split
+    assert X.verified(None, (1, 3)) is None
+
+
+def test_the_model_voice_must_fall_where_the_accent_says():
+    st = lambda *xs: list(xs)
+    assert X.falls_where_expected(st(0, 2, 2, 0), 2)              # falls right after mora 2
+    assert X.falls_where_expected(st(2, 3, 0, 0), 1)              # peak delay: one mora late still counts
+    assert not X.falls_where_expected(st(2, 3, 3, 0, 0), 1)       # two late: not this accent
+    assert X.falls_where_expected(st(-1, 1, 1.2, 0.8), 0)         # flat: no fall of a semitone or more
+    assert not X.falls_where_expected(st(-1, 1, 1, -1), 0)
+    q = {"accent_phrases": [{"moras": [{"pitch": 5.8}, {"pitch": 0.0}, {"pitch": 5.7}]}]}
+    sem = X.planned_semitones(q, 2)
+    assert sem[1] is None and round(sem[0] - sem[2], 2) == round(12 * 0.1 / np.log(2), 2)
+
+
+import numpy as np                                               # noqa: E402
+
+
+def _tone(freqs, rate=16000, secs=1.0):
+    t = np.arange(int(rate * secs)) / rate
+    f = np.interp(t, np.linspace(0, secs, len(freqs)), freqs)
+    x = (0.3 * np.sin(2 * np.pi * np.cumsum(f) / rate) * 32767).astype(np.int16)
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate), w.writeframes(x.tobytes())
+    return out.getvalue()
+
+
+def test_pitch_tracking_finds_the_fundamental():
+    hz = [f for _, f in X.pitch_track(_tone([220]))]
+    assert hz and abs(np.median([f for f in hz if f]) - 220) < 2
+    c = X.contour(_tone([150, 300]))                              # a rising glide
+    assert c[0][0] == 0 and c[-1][1] > c[0][1] + 8                # an octave up ≈ 12 semitones
+    assert X.contour(_wav(1)) == []                               # silence: nothing to draw
+
+
+def test_sessions_hear_every_kind_and_keep_production_words_apart():
+    import random as rnd
+    words = {f"w{k}": (a, m) for k, (a, m) in enumerate([(0, 3), (1, 3), (2, 3), (3, 3)] * 5)}
+    s = X.build_session(words, 8, 4, rnd.Random(1))
+    kinds = [i["kind"] for i in s["perception"]]
+    assert set(kinds) == set(X.KINDS) and len(kinds) == 8
+    assert not {i["word"] for i in s["perception"]} & {i["word"] for i in s["production"]}
+    assert all(o["kind"] in X.KINDS for o in s["perception"][0]["options"])
+
+
+def test_the_accent_module_end_to_end(env, monkeypatch):
+    monkeypatch.setattr(SV.tts, "voicevox_up", lambda: True)
+    accents = {"映画": (0, 3), "友達": (0, 4), "本": (1, 2), "犬": (2, 2), "猫": (1, 2), "昨日": (2, 3)}
+    monkeypatch.setattr(X, "unidic_accent", lambda w: accents.get(w))
+    monkeypatch.setattr(X, "voicevox_accent", lambda w, sp: (lambda a: a and (a[1] + 1 if a[0] == 0 else a[0], a[1] + 1))(accents.get(w)))
+
+    def synth(text, sp):
+        a = accents[text.removesuffix(X.CARRIER)]
+        flat = [0.0] * (a[1] + 1)
+        pitch = flat if a[0] == 0 else [1.0 if k < a[0] else 0.0 for k in range(a[1] + 1)]
+        return b"wav", {"accent_phrases": [{"moras": [{"pitch": 5.0 + p} for p in pitch]}]}
+    monkeypatch.setattr(X, "synthesize", synth)
+    s = SV.start_accent()
+    assert s["perception"] and s["perception"][0]["tokens"]
+    assert {w for w, (a, _) in db.accent_words(CFG["accent_voice"]).items() if a is not None} >= {"映画", "昨日"}
+    item = s["perception"][0]
+    r = SV.accent_answer(s["id"], 0, item["kind"])
+    assert r == {"right": item["kind"], "correct": True}
+    st = SV.accent_finish(s["id"])
+    assert st["done"] == 1 and st["of"] == 6 and st["sessions"][0]["right"] == 1
+    monkeypatch.setattr(SV.tts, "voicevox_up", lambda: False)
+    with pytest.raises(ValueError):
+        SV.start_accent()
+
+
+def test_shadowing_uses_only_practised_stories(env):
+    SV.refill(None, "m")
+    assert SV.shadow_stories() == []
+    SV.new_session()                                               # its story is now practised
+    stories = SV.shadow_stories()
+    assert len(stories) == 1 and stories[0]["lines"][0]["tokens"]

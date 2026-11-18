@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse, Response
 
 from .. import db, llm
 from ..learner import service as learner
-from . import service
+from . import extras, service
 
 
 def _llm():
@@ -171,3 +171,56 @@ def calibration_save(delivery_id: int, body: dict = Body(...)):
         return service.save_calibration(delivery_id, body)
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
+
+
+# ------------------------------------------------------------------ extras (optional, ungraded)
+
+@router.get("/extras/shadow")
+def shadow():
+    return {"stories": service.shadow_stories()}
+
+
+@router.get("/extras/accent")
+def accent_status():
+    return service.accent_status()
+
+
+@router.post("/extras/accent")
+def accent_start():                # sync: may verify words against VOICEVOX the first time
+    try:
+        return service.start_accent()
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
+
+
+@router.post("/extras/accent/{sid}/answer")
+def accent_answer(sid: int, body: dict = Body(...)):
+    try:
+        return service.accent_answer(sid, int(body["index"]), body.get("kind", ""))
+    except (ValueError, KeyError) as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@router.post("/extras/accent/{sid}/finish")
+def accent_finish(sid: int):
+    return service.accent_finish(sid)
+
+
+@router.get("/extras/accent/model")
+def accent_model(word: str, speaker: int):
+    wav = service.accent_model(word, speaker)
+    if not wav:
+        return JSONResponse({"error": "no model audio"}, status_code=503)
+    return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "max-age=86400"})
+
+
+@router.get("/extras/accent/model/contour")
+def accent_model_contour(word: str, speaker: int):
+    wav = service.accent_model(word, speaker)
+    return {"contour": extras.contour(wav) if wav else []}
+
+
+@router.post("/extras/accent/contour")
+def accent_contour(audio: UploadFile = File(...)):
+    """Your pitch contour, to draw beside the model's. Never scored."""
+    return {"contour": extras.contour(audio.file.read())}

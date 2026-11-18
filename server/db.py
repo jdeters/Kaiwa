@@ -56,6 +56,22 @@ CREATE TABLE IF NOT EXISTS passages (          -- messages to retell and role-pl
     created_at REAL NOT NULL,
     used_at REAL
 );
+CREATE TABLE IF NOT EXISTS accent_words (      -- a word's pitch accent, verified per model voice (extras.py)
+    word TEXT NOT NULL,
+    speaker INTEGER NOT NULL,
+    accent INTEGER,                -- NULL: not verified (sources disagree, or the model voice blurs it)
+    morae INTEGER,
+    ts REAL NOT NULL,
+    PRIMARY KEY (word, speaker)
+);
+CREATE TABLE IF NOT EXISTS accent_sessions (   -- the optional pitch-accent module (six short sessions)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    speaker INTEGER NOT NULL,
+    items TEXT NOT NULL,           -- JSON: perception and production items
+    answers TEXT NOT NULL,         -- JSON: {index: chosen kind}
+    started_at REAL NOT NULL,
+    ended_at REAL
+);
 CREATE TABLE IF NOT EXISTS turns (             -- one spoken answer in a role-play run
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER NOT NULL,
@@ -473,6 +489,56 @@ def turns(session_id: int, run: int | None = None) -> list:
         q, args = q + " AND run=?", args + [run]
     with _conn() as c:
         return [{**dict(r), "metrics": json.loads(r["metrics"])} for r in c.execute(q + " ORDER BY run, idx", args)]
+
+
+def accent_words(speaker: int) -> dict:
+    """{word: (accent or None, morae)} already checked for this voice."""
+    with _conn() as c:
+        return {r["word"]: (r["accent"], r["morae"])
+                for r in c.execute("SELECT * FROM accent_words WHERE speaker=?", (speaker,))}
+
+
+def set_accent_word(word: str, speaker: int, accent: int | None, morae: int | None):
+    with _conn() as c:
+        c.execute("INSERT OR REPLACE INTO accent_words (word, speaker, accent, morae, ts) VALUES (?,?,?,?,?)",
+                  (word, speaker, accent, morae, time.time()))
+
+
+def add_accent_session(speaker: int, items: dict) -> int:
+    with _conn() as c:
+        cur = c.execute("INSERT INTO accent_sessions (speaker, items, answers, started_at) VALUES (?,?,?,?)",
+                        (speaker, _json(items), "{}", time.time()))
+        return cur.lastrowid
+
+
+def _accent_session(r) -> dict:
+    return {**dict(r), "items": json.loads(r["items"]), "answers": json.loads(r["answers"])}
+
+
+def get_accent_session(sid: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM accent_sessions WHERE id=?", (sid,)).fetchone()
+    return _accent_session(r) if r else None
+
+
+def update_accent_session(sid: int, answers: dict | None = None, ended: bool = False):
+    with _conn() as c:
+        if answers is not None:
+            c.execute("UPDATE accent_sessions SET answers=? WHERE id=?", (_json(answers), sid))
+        if ended:
+            c.execute("UPDATE accent_sessions SET ended_at=? WHERE id=?", (time.time(), sid))
+
+
+def accent_sessions() -> list:
+    with _conn() as c:
+        return [_accent_session(r) for r in c.execute("SELECT * FROM accent_sessions ORDER BY id")]
+
+
+def used_passages(kind: str = "daily", limit: int = 10) -> list:
+    """Stories already practised, most recent first (shadowing material)."""
+    with _conn() as c:
+        return [_passage(r) for r in c.execute(
+            "SELECT * FROM passages WHERE kind=? AND used_at IS NOT NULL ORDER BY used_at DESC LIMIT ?", (kind, limit))]
 
 
 def kept_clips() -> int:

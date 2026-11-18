@@ -19,6 +19,7 @@ function show(view) {
   $(`#view-${view}`).classList.remove("hidden");
   $$(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.view === view));
   if (view !== "fluency" && typeof fluLeave === "function") fluLeave();
+  if (view !== "extras" && typeof ex !== "undefined" && ex.audio) { ex.audio.pause(); ex.audio = null; }
   if (view !== "chat" && typeof rpLeave === "function") rpLeave();
   if (view === "home") loadHome();
   if (view === "progress") loadProgress();
@@ -91,8 +92,11 @@ async function loadHome() {
       (t.auto ? ` Role-plays for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then stories.` : "")
     : "A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three listeners, " +
       "each time with less time." + (t.auto ? ` Stories for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then role-plays.` : "");
+  api.get("/api/fluency/extras/accent").then(a => {
+    $("#accent-progress").textContent = a.done >= a.of ? `${a.of} of ${a.of} done` : `${a.done} of ${a.of}`;
+  }).catch(() => {});
   const pr = await api.get("/api/fluency/progress").catch(() => null);
-  const due = pr && pr.status.due && pr.status.stock > 0;
+  const due =pr && pr.status.due && pr.status.stock > 0;
   $("#card-probe").classList.toggle("hidden", !due);
   if (due && !pr.status.count) $("#probe-text").textContent = "Your first one: a story you haven't practised, told once " +
     "with no clock and no feedback, then once in English. It's the starting point of your progress chart.";
