@@ -29,7 +29,7 @@ def card(**kw):
 
 CONFIG_KEYS = {   # the defaults the plan and FLUENCY.md describe
     "word_min_stability_days": 21, "word_min_interval_days": 21, "word_max_lapses": 4,
-    "word_min_retrievability": 0.9, "word_requires_anki_card": True, "grammar_min_days_since_chapter": 14,
+    "word_min_retrievability": 0.9, "word_requires_anki_card": True, "grammar_min_days_since_chapter": 7,
     "max_repair_attempts": 3, "max_regenerations": 2, "pause_min_ms": 250, "stall_ms": 250,
     "warmup_s": 120, "plan_s": 60, "delivery_ratios": [1.0, 0.75, 0.5],
     "first_delivery_initial_s": 60, "first_delivery_min_s": 45, "first_delivery_max_s": 180,
@@ -91,10 +91,10 @@ def test_overdue_card_whose_recall_has_decayed_is_ineligible():
     assert E.card_eligible(card(last_review=NOW - 20 * DAY), CFG, NOW)[0]
 
 
-def test_grammar_chapter_needs_fourteen_days():
+def test_grammar_chapter_needs_one_class_ago():
     today = date(2026, 11, 1)
-    assert not E.lesson_eligible(today - timedelta(days=13), today, CFG)
-    assert E.lesson_eligible(today - timedelta(days=14), today, CFG)
+    assert not E.lesson_eligible(today - timedelta(days=6), today, CFG)
+    assert E.lesson_eligible(today - timedelta(days=7), today, CFG)
     assert not E.lesson_eligible(None, today, CFG)              # no completion date
 
 

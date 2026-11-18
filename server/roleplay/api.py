@@ -46,6 +46,14 @@ def _last_partner_line(messages: list) -> str:
     return next((m["text"] for m in reversed(messages) if m["role"] == "partner"), "")
 
 
+def _focus_grammar() -> list:
+    """The new chapters' grammar that hasn't passed the roleplay gate yet,
+    newest chapter first: what a scene is built around this week (Part 3)."""
+    g = learner.grammar_gate()
+    held = [c for c, w in g["gated"].items() if not g["status"][c]["passed"]]
+    return sorted(held, key=lambda c: g["gated"][c]["completed"], reverse=True)
+
+
 @router.post("/sessions")
 def start():                                  # sync: designs the scene with Claude
     err = _not_ready()
@@ -56,7 +64,8 @@ def start():                                  # sync: designs the scene with Cla
     client, model = _llm()
     cfg, rng, events = config.load(), random.Random(), db.roleplay_events()
     items = content.items(profile, concepts)
-    pool = tracking.pick_grammar(items, events, cfg, rng) + tracking.pick_words(items, profile, events, cfg, rng=rng)
+    pool = (tracking.pick_grammar(items, events, cfg, rng, focus=_focus_grammar())
+            + tracking.pick_words(items, profile, events, cfg, rng=rng))
     draft = content.claude_json(client, model, partner.system_prompt(profile, concepts), partner.SCENE_SCHEMA)
     try:
         scene, targets = partner.design_scene(draft, profile, concepts, pool, db.recent_roleplay_titles())

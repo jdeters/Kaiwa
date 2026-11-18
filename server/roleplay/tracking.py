@@ -13,15 +13,22 @@ word ids of the learner profile, so 見ました and みる are both 見る):
             (detail: "repaired" after your fix, "hint" if a hint gave it)
   error     you wrote it inside a marked mistake that stayed wrong
 
+Grammar is logged the same way (use / error, by concept id), from the
+patterns the validator detects in your reply. Only a pattern the detector
+attributes to exactly one known concept counts, so a bare に that could be
+time or destination credits neither.
+
 What the log is used for: a word you looked up or got wrong comes back soon
 in a new scene; a word a recent scene was built around is left for a while,
-so it meets new frames rather than the same one.
+so it meets new frames rather than the same one. Grammar from a new chapter
+reaches the speaking loop only after it passes the roleplay gate
+(grammar_gate below; Part 3: used correctly three times, including the last).
 """
 import random
 import time
 
 from ..fluency.eligibility import DAY
-from ..learner import morph
+from ..learner import grammar, morph
 from ..learner.profile import Profile
 
 
@@ -38,27 +45,67 @@ def words_in(text: str, profile: Profile) -> list:
     return list(dict.fromkeys(w for _, _, w in word_spans(text, profile)))
 
 
+def grammar_spans(text: str, profile: Profile) -> list:
+    """[(start char, end char, concept id)] of the known grammar in text: each
+    detected pattern whose options include exactly one of profile.grammar."""
+    toks = morph.tokenize(text)
+    out = []
+    for h in grammar.detect(toks):
+        opts = [o for o in h.options if o in profile.grammar]
+        if len(opts) == 1 and h.i < len(toks):
+            out.append((toks[h.i].start, toks[min(h.j, len(toks)) - 1].end, opts[0]))
+    return out
+
+
 def learner_events(attempts: list, hinted: set, profile: Profile) -> list:
-    """[(word id, kind, detail)] for a finished learner reply. attempts: the
-    versions sent ({text, errors}), first to last. A word inside a mark in the
-    final version is an error; one marked in the first but fine in the final
-    is a repaired use."""
-    def marked(att):
+    """[(word or grammar id, kind, detail)] for a finished learner reply.
+    attempts: the versions sent ({text, errors}), first to last. An item inside
+    a mark in the final version is an error; one marked in the first but fine
+    in the final is a repaired use. Words come first, then grammar."""
+    def error_spans(att):
         spans = []
         for e in att.get("errors") or ():
             at = att["text"].find(e["wrong"]) if e.get("wrong") else -1
             if at >= 0:
                 spans.append((at, at + len(e["wrong"])))
-        return {w for a, b, w in word_spans(att["text"], profile) if any(a < y and x < b for x, y in spans)}
+        return spans
+
+    def marked(att, found):
+        spans = error_spans(att)
+        return {w for a, b, w in found(att["text"], profile) if any(a < y and x < b for x, y in spans)}
 
     first, last = attempts[0], attempts[-1]
-    wrong_first, wrong_last = marked(first), marked(last)
     out = []
-    for w in words_in(last["text"], profile):
-        if w in wrong_last:
-            out.append((w, "error", ""))
-        else:
-            out.append((w, "use", "hint" if w in hinted else "repaired" if w in wrong_first else ""))
+    for found, items in ((word_spans, words_in(last["text"], profile)),
+                         (grammar_spans, list(dict.fromkeys(g for _, _, g in grammar_spans(last["text"], profile))))):
+        wrong_first, wrong_last = marked(first, found), marked(last, found)
+        for w in items:
+            if w in wrong_last:
+                out.append((w, "error", ""))
+            else:
+                out.append((w, "use", "hint" if w in hinted else "repaired" if w in wrong_first else ""))
+    return out
+
+
+def grammar_gate(events: list, concepts, uses: int) -> dict:
+    """Has each grammar concept passed the roleplay gate? Part 3: used
+    correctly at least `uses` times, including the last use. A use is correct
+    when it was right the first time: one fixed after a mark ("repaired") or
+    left wrong ("error") is not. events: roleplay events (use / error), oldest
+    first. Returns {concept: {"correct", "uses", "last_ok", "passed"}}."""
+    concepts = set(concepts)
+    out = {c: {"correct": 0, "uses": 0, "last_ok": False, "passed": False} for c in concepts}
+    for e in events:
+        c = e["item_id"]
+        if c not in concepts or e["kind"] not in ("use", "error"):
+            continue
+        ok = e["kind"] == "use" and not e.get("detail")
+        g = out[c]
+        g["uses"] += 1
+        g["correct"] += ok
+        g["last_ok"] = ok
+    for g in out.values():
+        g["passed"] = g["correct"] >= uses and g["last_ok"]
     return out
 
 
@@ -122,14 +169,25 @@ def pick_words(items: list, profile: Profile, events: list, cfg: dict, now: floa
     return sorted(words, key=key)[:cfg["roleplay_pool_words"]]
 
 
-def pick_grammar(items: list, events: list, cfg: dict, rng: random.Random | None = None) -> list:
-    """Grammar for the pool: random, but not what the last scene was built around."""
+def pick_grammar(items: list, events: list, cfg: dict, rng: random.Random | None = None,
+                 focus: list = ()) -> list:
+    """Grammar for the pool. First the focus: the newest chapter's grammar that
+    hasn't passed the roleplay gate (Part 3: the first practice days after
+    class are its first production), marked "focus", newest chapter first and
+    kept even if the last scene used it (the second session is the same grammar
+    in a new situation). The rest is random, but not what the last scene was
+    built around."""
     rng = rng or random.Random()
     last = max((e["session_id"] for e in events if e["kind"] == "target"), default=None)
     recent = {e["item_id"] for e in events if e["kind"] == "target" and e["session_id"] == last}
     gram = [t for t in items if t["kind"] == "grammar"]
-    fresh = [t for t in gram if t["item"] not in recent] or gram
-    return rng.sample(fresh, min(cfg["roleplay_pool_grammar"], len(fresh)))
+    by_id = {t["item"]: t for t in gram}
+    n = cfg["roleplay_pool_grammar"]
+    out = [{**by_id[c], "focus": True} for c in focus if c in by_id][:n]
+    taken = {t["item"] for t in out}
+    fresh = [t for t in gram if t["item"] not in recent and t["item"] not in taken] or \
+            [t for t in gram if t["item"] not in taken]
+    return out + rng.sample(fresh, min(n - len(out), len(fresh)))
 
 
 # ------------------------------------------------------------------ reading

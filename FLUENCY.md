@@ -53,7 +53,16 @@ Fluency material has to be known well, not just seen. A word or grammar point is
 
 AnkiConnect doesn't expose FSRS stability, so the card's **current interval** stands in for S (`word_min_interval_days`). This is a faithful proxy here. Verified on 2026-11-01: the Core 2000 deck's desired retention is 0.9, so Anki schedules each interval at the 90%-recall point, which is exactly S under the FSRS definition. The review log's difficulty values show FSRS is in use. If you change desired retention, intervals stop matching S; scale `word_min_interval_days` accordingly. The time since the last review comes from the review log (`getReviewsOfCards`), or from the card's modification time if that action isn't available.
 
-**Textbook grammar.** The chapter that teaches it must have been completed at least 14 days ago (`grammar_min_days_since_chapter: 14`). Completion dates are stored per lesson in `data/learner.yaml` (`textbooks:`); choosing a lesson in Settings → Grammar records today's date. Grammar points turned on by hand count right away; points turned off never count.
+**Textbook grammar.** The weekly routine ("Part 3: Weekly routine") moves a new chapter through three stages: class introduces it, typed roleplay is where you first produce it, slowly and with feedback, and only then does the speaking loop speed it up. So a grammar point is speaking material when:
+
+| Rule | Default | Why |
+|---|---|---|
+| Its chapter was taught at least one class ago | `grammar_min_days_since_chapter: 7` | Weekly classes; the chapter has had time to settle |
+| It passed the roleplay gate: used correctly in typed roleplay at least 3 times, including the last use | `grammar_gate_uses: 3` | Repeating a form under time pressure can automatize errors (Part 1); feedback between attempts improves accuracy. Part 3 calls 3 a starting guess |
+
+A use is *correct* when it was right the first time: one fixed after a mark, or left wrong, isn't. Uses are read from the patterns the validator detects in your replies (ROLEPLAY.md). The gate covers chapters completed on or after `grammar_gate_since` (2026-11-11, lesson 12); earlier chapters were already in the loop and are grandfathered. Completion dates are stored per lesson in `data/learner.yaml` (`textbooks:`); choosing a lesson in Settings → Grammar records today's date, which is the class-day step. Grammar points turned on by hand count right away; points turned off never count.
+
+Stories and scripted role-plays are written with the reading set's words but this gate's grammar (`learner.story()`): the speaking loop never uses this week's grammar.
 
 **Textbook-only words don't count** (`word_requires_anki_card: true`). A word met in a lesson but with no Anki card has no evidence of being known, and some aren't (ふくろ). They stay in the profile and are listed in the eligibility report (`textbook_only`, 440 of them) for a later feature to add known ones back. With the key off, the 14-day lesson rule admits them as before.
 

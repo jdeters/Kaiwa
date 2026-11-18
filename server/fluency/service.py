@@ -70,11 +70,10 @@ def stock_status(cfg: dict | None = None) -> dict:
 
 
 def _story_profile():
-    """The known set stories are written in: any graduated Anki card (the
-    roleplay reading set), wider than the speaking set. A story is read and
-    heard before it's told, so recognition is enough for its words; it is still
-    built around the weakest speaking items."""
-    return learner.readable() or learner.eligible()
+    """The known set stories are written in (learner.story()): the reading
+    set's words, the speaking set's grammar. Still built around the weakest
+    speaking items."""
+    return learner.story()
 
 
 def _cued_passages(kind: str = "daily") -> list:

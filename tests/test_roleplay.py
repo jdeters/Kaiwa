@@ -174,7 +174,8 @@ def flow(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "_llm", lambda: (None, "test-model"))
     monkeypatch.setattr(api, "_not_ready", lambda: None)
     monkeypatch.setattr(learner, "prepare_session", lambda: {"warning": None, "eligible": {}})
-    monkeypatch.setattr(tracking, "pick_grammar", lambda items, events, cfg, rng=None: [])
+    monkeypatch.setattr(tracking, "pick_grammar", lambda items, events, cfg, rng=None, focus=(): [])
+    monkeypatch.setattr(api, "_focus_grammar", lambda: [])
     monkeypatch.setattr(tracking, "pick_words", lambda items, profile, events, cfg, now=None, rng=None:
                         [W("映画"), W("友達")])
     names = {id(partner.SCENE_SCHEMA): "scene", id(partner.REPLY_SCHEMA): "reply",
@@ -292,7 +293,12 @@ def test_words_are_logged_seen_looked_up_used_and_wrong(flow):
     script["check"] += [CLEAN]
     api.retry(w["id"], {"text": "友達と本を読みました。"})
     got = {(e["item_id"], e["kind"], e["detail"]) for e in db.roleplay_events(sid, ("use", "error"))}
-    assert got == {("友達", "use", "repaired"), ("本", "use", "hint"), ("読む", "use", "")}
+    words = {g for g in got if "." not in g[0]}
+    assert words == {("友達", "use", "repaired"), ("本", "use", "hint"), ("読む", "use", "")}
+    # grammar too, by concept: と was new in the fix; を was inside the first mark, so it counts as repaired
+    assert {g for g in got if "." in g[0]} == {("particle.to.with", "use", ""),
+                                               ("particle.wo.object", "use", "repaired"),
+                                               ("verb.mashita", "use", "")}
     assert api.end(sid)["looked_up"] == 1
 
 
@@ -300,7 +306,43 @@ def test_a_mistake_that_stays_wrong_is_an_error():
     attempts = [{"text": "友達を本を読みました。", "errors": [{"wrong": "友達を"}]},
                 {"text": "友達を本を読みました。", "errors": [{"wrong": "友達を"}]}]
     assert tracking.learner_events(attempts, set(), P) == [("友達", "error", ""), ("本", "use", ""),
-                                                           ("読む", "use", "")]
+                                                           ("読む", "use", ""),
+                                                           ("particle.wo.object", "error", ""),
+                                                           ("verb.mashita", "use", "")]
+
+
+def test_grammar_is_credited_only_when_one_known_concept_fits():
+    # 友達に…読む: a bare に with no time word or known verb could be several concepts, so it credits none
+    assert [c for _, _, c in tracking.grammar_spans("友達に本を読みました。", P)] == \
+        ["particle.wo.object", "verb.mashita"]
+    assert [c for _, _, c in tracking.grammar_spans("土曜に行きました。", P)] == ["particle.ni.time", "verb.mashita"]
+
+
+def test_grammar_gate_needs_three_right_first_time_including_the_last():
+    ev = lambda kind, detail="": {"item_id": "g", "kind": kind, "detail": detail}
+    gate = lambda events: tracking.grammar_gate(events, {"g"}, 3)["g"]["passed"]
+    assert not gate([ev("use"), ev("use")])                                   # two
+    assert gate([ev("use"), ev("error"), ev("use"), ev("use")])               # three, last right
+    assert not gate([ev("use"), ev("use"), ev("use"), ev("error")])           # the last was wrong
+    assert not gate([ev("use"), ev("use"), ev("use", "repaired")])            # fixed after a mark isn't right
+    assert gate([ev("use"), ev("use"), ev("use", "hint")]) is False           # a hint is help, not right first time
+    assert tracking.grammar_gate([], {"g"}, 3)["g"] == {"correct": 0, "uses": 0, "last_ok": False, "passed": False}
+
+
+def test_this_weeks_grammar_leads_the_pool_even_after_the_last_scene_used_it():
+    G = lambda item: {"kind": "grammar", "item": item, "label": item, "meaning": ""}
+    items = [G("a"), G("b"), G("c"), G("new")]
+    events = [{"item_id": "new", "kind": "target", "session_id": 5, "ts": 0}]
+    pool = tracking.pick_grammar(items, events, {"roleplay_pool_grammar": 2}, focus=["new"])
+    assert pool[0]["item"] == "new" and pool[0]["focus"] and len(pool) == 2 and "focus" not in pool[1]
+    assert all(not t.get("focus") for t in tracking.pick_grammar(items, [], {"roleplay_pool_grammar": 2}))
+
+
+def test_a_scene_always_includes_one_of_this_weeks_grammar():
+    G = {"kind": "grammar", "item": "existence.arimasu_imasu", "label": "あります", "meaning": "", "focus": True}
+    draft, calls = _drafter({**SCENE, "targets": ["映画"]})
+    scene, targets = partner.design_scene(draft, P, CONCEPTS, [G, W("映画"), W("友達")])
+    assert targets[0]["item"] == "existence.arimasu_imasu" and "class just taught" in calls[0][0]["content"]
 
 
 def test_scene_words_looked_up_or_wrong_come_back_then_due_then_rest():
@@ -455,3 +497,28 @@ def test_saved_words_export_as_an_anki_import_file(flow):
     body = out.body.decode()
     assert body.startswith("#separator:tab") and "試合\tしあい\tmatch\t誰の試合" in body
     assert api.saved()["words"] == [] and api.save({"word": "試合"})["saved"]       # exported: can save again
+
+
+def test_new_chapters_grammar_stays_out_of_speaking_until_it_passes_the_gate(monkeypatch, tmp_path):
+    from datetime import date, timedelta
+    from server.learner import profile as profile_store
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "k.db"))
+    db.init()
+    old, new = (date.today() - timedelta(days=40)).isoformat(), (date.today() - timedelta(days=8)).isoformat()
+    lcfg = {"textbooks": {"jfbp-r4-kana": {**{str(n): old for n in range(1, 12)}, "12": new}}}
+    monkeypatch.setattr(profile_store, "load_config", lambda: lcfg)
+    real = fluency_config.load
+    monkeypatch.setattr(fluency_config, "load", lambda: {**real(), "grammar_gate_since": new})
+    g = learner.grammar_gate()
+    assert set(g["gated"]) == set(grammar.load_textbook("jfbp-r4-kana")["lessons"][12])   # lessons 1–11 grandfathered
+    snap = {"words": [], "phrases": [], "grammar": [], "evidence": True}
+    monkeypatch.setitem(learner._cache, "mtime", "test-gate")
+    cut = lambda: set(learner._cut(Profile(snap), fluency_config.load(), "eligible", gate=True)[0].grammar)
+    assert "particle.ga.subject" not in cut() and "conj.ga.but" in cut()       # 8 days, but not passed yet
+    db.add_roleplay_events(1, None, [("particle.ga.subject", "use", "")] * 3)
+    assert "particle.ga.subject" in cut()                                      # three right: in the speaking loop
+    db.add_roleplay_events(1, None, [("particle.ga.subject", "error", "")])
+    assert "particle.ga.subject" not in cut()                                  # the last use was wrong: out again
+    # roleplay reads and writes it as soon as the chapter is completed
+    rcfg = {**fluency_config.load(), "grammar_min_days_since_chapter": 0}
+    assert "particle.ga.subject" in set(learner._cut(Profile(snap), rcfg, "readable")[0].grammar)

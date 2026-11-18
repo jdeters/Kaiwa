@@ -634,6 +634,11 @@ def add_roleplay_events(session_id: int, message_id: int | None, rows: list):
                       [(session_id, message_id, i, k, d or "", now) for i, k, d in rows])
 
 
+def last_roleplay_event_id() -> int:
+    with _conn() as c:
+        return c.execute("SELECT COALESCE(MAX(id), 0) FROM roleplay_events").fetchone()[0]
+
+
 def roleplay_events(session_id: int | None = None, kinds: tuple = ()) -> list:
     q, args, where = "SELECT * FROM roleplay_events", [], []
     if session_id is not None:

@@ -16,7 +16,15 @@ word_min_stability_days: 21     # ≥ 3 weeks at ≥ 90% recall: consolidated (A
 word_min_interval_days: 21      # the interval fallback for the above
 word_min_retrievability: 0.9    # predicted recall right now (an overdue card can fall below it)
 word_max_lapses: 4              # repeated forgetting = unstable; leech-tagged cards are excluded
-grammar_min_days_since_chapter: 14
+# Grammar reaches the speaking loop once its chapter was taught at least one
+# class ago (weekly classes: 7 days; Part 3) and, for chapters completed on or
+# after grammar_gate_since, once it passed the roleplay gate: used correctly
+# (right the first time) in typed roleplay at least grammar_gate_uses times,
+# including the last use. Part 3 calls 3 "a starting guess to adjust".
+# Chapters before grammar_gate_since are grandfathered: already in the loop.
+grammar_min_days_since_chapter: 7
+grammar_gate_uses: 3
+grammar_gate_since: "2026-11-11"
 # Words need Anki evidence (a card passing the thresholds above). Textbook-only
 # words (no card) have none: having met a word in a lesson doesn't show it's
 # known, and some aren't (ふくろ). They stay in the profile, listed in the
@@ -119,6 +127,7 @@ calibration_clips_max: 20       # recordings kept for hand-checking; the rest ar
 # leeches still exclude a word; textbook-only words still need a card.
 roleplay_word_min_interval_days: 1
 roleplay_word_min_retrievability: 0.0
+roleplay_grammar_min_days: 0    # roleplay uses a chapter's grammar as soon as it's taught (Part 3)
 roleplay_partner_drafts: 3      # drafts per partner turn before the valid sentences are salvaged
 roleplay_pool_grammar: 2        # a scene chooses 2–3 targets from this many grammar points…
 roleplay_pool_words: 8          # …and this many words (due, looked up, got wrong), the ones that fit one situation

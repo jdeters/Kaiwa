@@ -5,8 +5,10 @@ import os
 import threading
 from datetime import date
 
+from .. import db
 from ..fluency import config as fluency_config
 from ..fluency import eligibility
+from ..roleplay import tracking as rp_tracking
 from . import anki, display, grammar, ime, morph, validator
 from . import profile as profile_store
 from .profile import SNAPSHOT_PATH, Profile
@@ -16,7 +18,7 @@ NO_PROFILE = "No learner profile yet — with Anki open, run: .venv/bin/python -
 _lock = threading.Lock()
 _cache = {"mtime": None, "profile": None, "concepts": None, "ime": None,
           "eligible_key": None, "eligible": None, "eligible_report": None,
-          "readable_key": None, "readable": None}
+          "readable_key": None, "readable": None, "story_key": None, "story": None}
 
 
 def profile() -> Profile | None:
@@ -31,19 +33,61 @@ def profile() -> Profile | None:
         return _cache["profile"]
 
 
-def _cut(p: Profile, cfg: dict, which: str) -> tuple:
+def _gated(lcfg: dict, cfg: dict) -> dict:
+    """Grammar under the roleplay gate: {concept: (book, lesson, completed)},
+    the concepts every completed lesson teaching them was completed on or after
+    grammar_gate_since (chapters before it are grandfathered: they were already
+    in the speaking loop). Points turned on by hand are never gated."""
+    since = cfg.get("grammar_gate_since")
+    if not since:
+        return {}
+    since = since if isinstance(since, date) else date.fromisoformat(str(since))
+    dates = profile_store.config_lesson_dates(lcfg)
+    on = set(lcfg.get("grammar_on") or ())
+    out = {}
+    for cid, where in grammar.taught_in(dates).items():
+        done = [(b, n, dates[b][n]) for b, n in where if dates.get(b, {}).get(n)]
+        if done and cid not in on and all(d >= since for _, _, d in done):
+            out[cid] = min(done, key=lambda x: x[2])
+    return out
+
+
+def grammar_gate() -> dict:
+    """The roleplay gate on new chapters' grammar (Part 3). {"gated": {concept:
+    {book, lesson, completed}}, "status": {concept: {correct, uses, last_ok,
+    passed}}, "uses": n}. Only gated concepts that haven't passed are kept out
+    of the speaking loop."""
+    cfg, lcfg = fluency_config.load(), profile_store.load_config()
+    gated = _gated(lcfg, cfg)
+    status = rp_tracking.grammar_gate(db.roleplay_events(kinds=("use", "error")), gated, cfg["grammar_gate_uses"])
+    return {"gated": {c: {"book": b, "lesson": n, "completed": d.isoformat()} for c, (b, n, d) in gated.items()},
+            "status": status, "uses": cfg["grammar_gate_uses"]}
+
+
+def _cut(p: Profile, cfg: dict, which: str, gate: bool = False) -> tuple:
     """The profile cut by the entry gate with `cfg`'s thresholds, cached per
-    snapshot, lesson choices and day. Returns (Profile, report)."""
+    snapshot, lesson choices, day and (with gate) the roleplay log. With gate,
+    new chapters' grammar that hasn't passed the roleplay gate is left out.
+    Returns (Profile, report)."""
     lcfg = profile_store.load_config()
     key = (_cache["mtime"], repr(lcfg.get("textbooks")), repr(lcfg.get("grammar_on")),
-           repr(lcfg.get("grammar_off")), date.today(), repr(sorted(cfg.items())))
+           repr(lcfg.get("grammar_off")), date.today(), repr(sorted(cfg.items(), key=lambda kv: kv[0])),
+           gate and db.last_roleplay_event_id())
     with _lock:
-        if _cache[f"{which}_key"] != key:
-            snap, report = eligibility.eligible_snapshot(
-                p.snapshot, cfg, profile_store.config_lesson_dates(lcfg),
-                lambda lessons: grammar.known_concepts(lessons, lcfg.get("grammar_on") or (),
-                                                       lcfg.get("grammar_off") or ()))
+        cached = _cache[f"{which}_key"] == key
+    if not cached:
+        snap, report = eligibility.eligible_snapshot(
+            p.snapshot, cfg, profile_store.config_lesson_dates(lcfg),
+            lambda lessons: grammar.known_concepts(lessons, lcfg.get("grammar_on") or (),
+                                                   lcfg.get("grammar_off") or ()))
+        if gate:
+            g = grammar_gate()
+            held = sorted(c for c in snap["grammar"] if c in g["gated"] and not g["status"][c]["passed"])
+            snap = {**snap, "grammar": [c for c in snap["grammar"] if c not in held]}
+            report = {**report, "grammar": len(snap["grammar"]), "gate_withheld": held}
+        with _lock:
             _cache.update({f"{which}_key": key, which: Profile(snap), f"{which}_report": report})
+    with _lock:
         return _cache[which], _cache[f"{which}_report"]
 
 
@@ -59,7 +103,7 @@ def eligible() -> Profile | None:
     if not p.snapshot.get("evidence"):
         _cache["eligible_report"] = {"stale": True}
         return p
-    return _cut(p, fluency_config.load(), "eligible")[0]
+    return _cut(p, fluency_config.load(), "eligible", gate=True)[0]
 
 
 def readable() -> Profile | None:
@@ -67,7 +111,9 @@ def readable() -> Profile | None:
     card has graduated to review, without the fluency gate's stability and
     recall-now thresholds (`roleplay_word_*` in content/fluency.yaml). Reading
     needs recognition, not the instant retrieval speaking does, so this is
-    wider than eligible(); grammar is the same 14-day rule."""
+    wider than eligible(). Grammar counts once its chapter is completed
+    (`roleplay_grammar_min_days`, 0): roleplay is where a new chapter is first
+    produced (Part 3), before the gate lets it into the speaking loop."""
     p = profile()
     if p is None:
         return None
@@ -76,8 +122,26 @@ def readable() -> Profile | None:
     cfg = fluency_config.load()
     cfg = {**cfg, "word_min_interval_days": cfg["roleplay_word_min_interval_days"],
            "word_min_stability_days": cfg["roleplay_word_min_interval_days"],
-           "word_min_retrievability": cfg["roleplay_word_min_retrievability"]}
+           "word_min_retrievability": cfg["roleplay_word_min_retrievability"],
+           "grammar_min_days_since_chapter": cfg["roleplay_grammar_min_days"]}
     return _cut(p, cfg, "readable")[0]
+
+
+def story() -> Profile | None:
+    """The known set retell stories and scripted role-plays are written in:
+    the reading set's words with the speaking set's grammar. A story is read
+    and heard before it's told, so recognition is enough for its words; its
+    grammar is spoken under time pressure, so only grammar that passed the
+    gate (Part 3: the fluency loop never uses this week's grammar)."""
+    r, e = readable(), eligible()
+    if r is None or e is None:
+        return r or e
+    with _lock:
+        k = _cache["story_key"]
+        if not (k and k[0] is r and k[1] is e):          # the cuts are cached objects: same objects, same story set
+            key = (r, e)
+            _cache.update(story_key=key, story=Profile({**r.snapshot, "grammar": list(e.snapshot["grammar"])}))
+        return _cache["story"]
 
 
 def prepare_session() -> dict:

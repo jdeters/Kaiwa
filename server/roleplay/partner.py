@@ -100,6 +100,11 @@ def scene_request(pool: list, recent: list, rng: random.Random) -> str:
     avoid = ("\nThe learner's recent scenes; use a clearly different place and situation:\n"
              + "\n".join(f"- {r}" for r in recent if r)) if any(recent) else ""
     listed = "\n".join(f"- {t['item']}: {t['label']} ({t['meaning']})" for t in pool)
+    new = [t for t in pool if t.get("focus")]
+    focus = ("\n\nException: the learner's class just taught "
+             + " / ".join(f"{t['item']} ({t['label']})" for t in new)
+             + ". Include exactly one of these among your targets, in a situation where it comes up on its "
+             "own: a real reason to say it, still not a goal built around the pattern.") if new else ""
     return f"""Instead of replying, design a short everyday typed roleplay for this learner. The \
 vocabulary and grammar above are everything they know.
 
@@ -113,7 +118,7 @@ starts.
 
 Grammar items are optional: choose one only if the situation calls for it on its own. Never build \
 the goal around a grammar pattern ("say whose game it was, using の"): the goal is something a real \
-person would want to say or find out.
+person would want to say or find out.{focus}
 
 Word targets are for the learner to bring up, so keep them out of the setting and the partner's side: \
 with 土曜日 as a target, don't set the scene on a Saturday.
@@ -166,6 +171,9 @@ def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: li
     scene.pop("key_words", None)
     picked = set(scene.pop("targets", None) or ())
     targets = [t for t in pool if t["item"] in picked][:MAX_TARGETS] or pool[:MAX_TARGETS]
+    focus = [t for t in pool if t.get("focus")]
+    if focus and not any(t.get("focus") for t in targets):     # this week's grammar is always a target
+        targets = [focus[0]] + targets[:MAX_TARGETS - 1]
     return scene, targets
 
 
