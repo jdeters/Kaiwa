@@ -52,7 +52,7 @@ Why hide it: trying to recall a reading before checking it is retrieval practice
 
 Grammar gets the same `use` and `error` events, by concept id, from the patterns the validator detects in your final reply. A pattern counts only when exactly one known concept fits it: a bare に that could be time or destination credits neither. These events are the roleplay gate's evidence: a new chapter's point reaches the speaking loop after 3 uses right the first time, including the last (FLUENCY.md).
 
-Nothing here goes to Anki or the speaking schedule: Anki stays the only source of grades. Reading a word isn't recalling it, and no study shows whether in-context evidence should move a spaced-repetition schedule (Paddags et al. 2024 credited a word only after attempted recall). The note also suggests adding roleplay errors to the speaking warm-ups; that would touch the speaking schedule, so it's left as a decision.
+Nothing here goes to Anki or the speaking schedule: Anki stays the only source of grades. Reading a word isn't recalling it, and no study shows whether in-context evidence should move a spaced-repetition schedule (Paddags et al. 2024 credited a word only after attempted recall). Roleplay mistakes do move words and grammar up in the speaking warm-up, but only its order (below).
 
 ## Mark first, answer after your retry
 

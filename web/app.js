@@ -80,6 +80,14 @@ const FLU_METRIC_LABELS = {   // [label, unit, digits]
   articulation_rate: ["Articulation rate", " morae/s", 2],
 };
 
+function taskText(t) {
+  const more = (what, next) => t.auto ? ` ${what} for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then ${next}.` : "";
+  return t.task === "roleplay"
+    ? "A 2-minute spoken warm-up, then a guided role-play: read the goal, then do it three times out loud." + more("Role-plays", "stories")
+    : "A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three listeners, " +
+      "each time with less time." + more("Stories", "role-plays");
+}
+
 async function loadHome() {
   const p = state.profile || await api.get("/api/profile");
   const hour = new Date().getHours();
@@ -91,11 +99,7 @@ async function loadHome() {
   $("#home-stock").innerHTML = !s ? "" : s.warning ? `${icon("info")} ${esc(s.warning)}`
     : `${s.passages} stories ready · warm-up sentences for ${s.sentence_items} items`;
   const t = await api.get("/api/fluency/task").catch(() => null);
-  if (t) $("#task-text").textContent = t.task === "roleplay"
-    ? "A 2-minute spoken warm-up, then a guided role-play: read the goal, then do it three times out loud." +
-      (t.auto ? ` Role-plays for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then stories.` : "")
-    : "A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three listeners, " +
-      "each time with less time." + (t.auto ? ` Stories for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then role-plays.` : "");
+  if (t) $("#task-text").textContent = taskText(t);
   api.get("/api/fluency/extras/accent").then(a => {
     $("#accent-progress").textContent = a.done >= a.of ? `${a.of} of ${a.of} done` : `${a.done} of ${a.of}`;
   }).catch(() => {});
@@ -154,11 +158,7 @@ document.addEventListener("mouseover", e => {
 
 async function loadProgress() {
   const t = await api.get("/api/fluency/task").catch(() => null);
-  if (t) $("#task-text").textContent = t.task === "roleplay"
-    ? "A 2-minute spoken warm-up, then a guided role-play: read the goal, then do it three times out loud." +
-      (t.auto ? ` Role-plays for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then stories.` : "")
-    : "A 2-minute spoken warm-up, then one short story: read it once, and tell it three times to three listeners, " +
-      "each time with less time." + (t.auto ? ` Stories for ${t.days_left} more day${t.days_left === 1 ? "" : "s"}, then role-plays.` : "");
+  if (t) $("#task-text").textContent = taskText(t);
   const pr = await api.get("/api/fluency/progress").catch(() => null);
   if (pr) renderProgress(pr);
   if (typeof rdProgress === "function") rdProgress();

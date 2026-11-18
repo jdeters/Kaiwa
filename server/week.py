@@ -27,7 +27,6 @@ from .learner import anki
 from .learner import profile as profile_store
 from .learner import service as learner
 
-DAY = 86400
 OFF = (4, 6)                     # Friday, Sunday (date.weekday(): Monday = 0)
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 

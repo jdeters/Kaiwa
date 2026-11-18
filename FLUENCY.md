@@ -15,7 +15,7 @@ Every threshold and constant lives in [content/fluency.yaml](content/fluency.yam
 3. **Tell it**, to the first listener (`listeners`), in your own words, from the notes alone (the Japanese is hidden), within the time limit. The notes carry *what* to say, so the effort goes into saying it fluently rather than remembering the story. Recording stops at the limit, in the browser and again on the server.
 4. **Feedback, once** (below): your first telling with its pauses marked, and at most two things to fix.
 5. **Tell it again, twice**, to new listeners, with 75% and then 50% of the first time (`delivery_ratios`, 4/3/2-style).
-6. **Summary.** Telling 1 against 3: mid-clause pauses per minute, articulation rate, time used. These are labelled as practice gains: progress is judged on unseen stories (coming: probes).
+6. **Summary.** Telling 1 against 3: mid-clause pauses per minute, articulation rate, time used. These are labelled as practice gains: progress is judged only on unseen stories (the progress checks, below).
 
 **The first telling's length follows what you can fill** (an extrapolation of the research, not a finding). It starts at 60 s. It grows 15 s once you've used at least 90% of it in three of the last five sessions at that length, and shrinks 15 s when the latest used under 60%, within 45 to 180 s.
 
@@ -64,7 +64,7 @@ A use is *correct* when it was right the first time: one fixed after a mark, or 
 
 Stories and scripted role-plays use this gate's grammar (`learner.story()`): the speaking loop never uses this week's grammar.
 
-**Textbook-only words don't count** (`word_requires_anki_card: true`). A word met in a lesson but with no Anki card has no evidence of being known, and some aren't (ふくろ). They stay in the profile and are listed in the eligibility report (`textbook_only`, 440 of them) for a later feature to add known ones back. With the key off, the 14-day lesson rule admits them as before.
+**Textbook-only words don't count** (`word_requires_anki_card: true`). A word met in a lesson but with no Anki card has no evidence of being known, and some aren't (ふくろ). They stay in the profile and are listed in the eligibility report (`textbook_only`, 440 of them) for a later feature to add known ones back. With the key off, the lesson rule (`grammar_min_days_since_chapter`) admits them as before.
 
 **When it's computed.** At every session start, the app reads Anki again (read-only) and recomputes eligibility. If Anki isn't reachable, the session uses the last import and shows a non-blocking notice. A session never fails because of Anki.
 
@@ -204,6 +204,6 @@ A session always finishes. Each failure is noted in the session record and shown
 
 SQLite (`data/kaiwa.db`): speaking cards, sentences, passages (daily and probe stories, role-play scenarios with their goal card in `meta`), turns (each role-play answer), accent words and sessions (the pitch-accent module), sessions (daily and probe), warm-up reviews, deliveries (an English baseline is a delivery with `language: en`), feedback, calibration marks, generation log. A database from before this design is archived on first start (`kaiwa-archive-YYYYMMDD.db`), keeping your name and settings.
 
-## Coming next
+## Open questions
 
 The plan is built. Open questions the logs can answer from here: whether monologue fluency carries into the role-plays, whether progress checks should include a role-play as well as a story, whether the speaking schedule beats Anki's alone, and whether shrinking time is what moves speed.

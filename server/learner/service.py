@@ -18,7 +18,7 @@ NO_PROFILE = "No learner profile yet — with Anki open, run: .venv/bin/python -
 _lock = threading.Lock()
 _cache = {"mtime": None, "profile": None, "concepts": None, "ime": None,
           "eligible_key": None, "eligible": None, "eligible_report": None,
-          "readable_key": None, "readable": None, "story_key": None, "story": None}
+          "readable_key": None, "readable": None, "story_key": None, "story_src": None, "story": None}
 
 
 def profile() -> Profile | None:
@@ -141,11 +141,10 @@ def story() -> Profile | None:
     r = readable()
     if r is None or e is None:
         return r or e
-    with _lock:
-        k = _cache["story_key"]
-        if not (k and k[0] is r and k[1] is e):          # the cuts are cached objects: same objects, same story set
-            key = (r, e)
-            _cache.update(story_key=key, story=Profile({**r.snapshot, "grammar": list(e.snapshot["grammar"])}))
+    with _lock:   # the cuts are cached objects: the same two, the same story set
+        if _cache["story_key"] != (id(r), id(e)) or _cache["story"] is None:
+            _cache.update(story_key=(id(r), id(e)), story_src=(r, e),
+                          story=Profile({**r.snapshot, "grammar": list(e.snapshot["grammar"])}))
         return _cache["story"]
 
 

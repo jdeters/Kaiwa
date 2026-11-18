@@ -22,7 +22,7 @@ import time
 import yaml
 
 from ..jp import has_kanji, kata_to_hira
-from ..learner import display, morph
+from ..learner import display
 from ..learner.grammar import CONTENT
 from ..learner.profile import Profile
 from . import tracking
