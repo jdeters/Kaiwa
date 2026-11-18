@@ -44,6 +44,11 @@ passages_in_stock: 7            # about a week of daily messages
 stock_warning_below: 3          # the home page warns when fewer are left
 passage_items: 4                # weak items each passage is built around (3–5)
 passage_pool_factor: 3          # chosen from this many times as many candidates
+# The words retell stories and scripted role-plays may use: "speaking" (mature
+# cards only, the speaking set: Part 3's fluency-loop vocabulary) or "reading"
+# (any graduated card: wider, so richer stories, but not all of it is speaking
+# material). Their grammar is always the speaking set's.
+story_words: speaking
 sentence_items_in_stock: 40     # items with warm-up sentences ready
 sentences_per_item: 2
 sentence_batch: 10              # items per generation call

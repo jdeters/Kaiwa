@@ -110,9 +110,12 @@ def _prune(profile, concepts, story_profile=None):
     """Drop stored content that no longer passes today's known set."""
     stale = [s["id"] for s in db.sentences() if not content.check_lines([s["japanese"]], profile, concepts).valid]
     db.delete_sentences(stale)
-    for p in db.unused_passages("daily"):
-        if not content.check_lines([l["japanese"] for l in p["lines"]], story_profile or profile, concepts).valid:
-            db.delete_passage(p["id"])
+    for kind in ("daily", "probe", "roleplay"):          # all speaking material: stories, checks, role-plays
+        for p in db.unused_passages(kind):
+            texts = ([t["partner"] for t in p["lines"]] + [t["answer"] for t in p["lines"]] if kind == "roleplay"
+                     else [l["japanese"] for l in p["lines"]])
+            if not content.check_lines(texts, story_profile or profile, concepts).valid:
+                db.delete_passage(p["id"])
 
 
 def _deck_sentences(profile, concepts) -> list:
@@ -194,14 +197,17 @@ def refill(client, model: str) -> dict:
                 if p is not None:
                     db.add_passage("probe", p)
                     done["probes"] = done.get("probes", 0) + 1
-            # reading checks draw on their own unseen stories, with comprehension questions
+            # reading checks draw on their own unseen stories, with comprehension questions. They
+            # measure reading, so they're written in the reading set, like typed roleplay
+            reading = learner.readable() or stories
+            rdraft = content.claude_json(client, model, content.system_prompt(reading, concepts), content.PASSAGE_SCHEMA)
             qdraft = content.claude_json(client, model, rp_probes.QUESTIONS_SYSTEM, rp_probes.QUESTIONS_SCHEMA)
             tries = 0
             while len(db.unused_passages("reading_probe")) < cfg["reading_probes_in_stock"] and tries < 4:
                 tries += 1
                 pool = (order[offset:] + order[:offset])[:pool_size]
                 offset = (offset + cfg["passage_items"]) % max(len(order), 1)
-                p = content.generate_passage(draft, stories, pool, cfg, concepts,
+                p = content.generate_passage(rdraft, reading, pool, cfg, concepts,
                                              avoid_titles=db.recent_passage_titles(), log=db.log_generation,
                                              judge=judge)
                 qs = p and rp_probes.make_questions(qdraft, p)

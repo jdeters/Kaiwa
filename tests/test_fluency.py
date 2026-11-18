@@ -1008,7 +1008,7 @@ def test_every_story_line_needs_a_short_cue():
     assert C.has_cues(out) and not C.has_cues(no_cue)
 
 
-def test_stories_may_use_the_wider_reviewed_set(env, monkeypatch):
+def test_stories_use_mature_words_unless_set_to_the_reading_set(env, monkeypatch):
     wider = _profile()
     wider.snapshot["words"].append({"lemma": "雑誌", "reading": "ざっし", "meaning": "magazine", "tier": "familiar",
                                     "source": "test", "lesson": None, "cards": [{"id": 99}]})
@@ -1019,8 +1019,12 @@ def test_stories_may_use_the_wider_reviewed_set(env, monkeypatch):
     db.add_passage("daily", {**story, "items": ["映画"]})
     db.add_sentences([{"item_id": "映画", "japanese": "映画を見ました。", "english": "I saw a movie.",
                        "source": "generated"}])
+    real = SV.config.load
+    monkeypatch.setattr(SV.learner.fluency_config, "load", lambda: {**real(), "story_words": "speaking"})
+    assert SV.new_session()["plan"]["passage"] is None             # 雑誌 isn't a mature card: no story today
+    monkeypatch.setattr(SV.learner.fluency_config, "load", lambda: {**real(), "story_words": "reading"})
     v = SV.new_session()
-    assert v["plan"]["passage"]["title"] == "Magazines"           # 雑誌 is outside the speaking set
+    assert v["plan"]["passage"]["title"] == "Magazines"           # the reading set allows it
     assert v["plan"]["passage"]["lines"][0]["cue"] == "magazine with a friend"
 
 
@@ -1389,3 +1393,11 @@ def test_what_a_spoken_target_was_about_comes_back_in_the_warm_up(env):
     rows = db.feedback_rows()
     db.update_feedback(rows[0]["id"], {"status": "ok", "targets": []})
     assert SV._spoken_errors(p, 0) == []                          # marked "not a real mistake": left out
+
+
+def test_a_refill_prunes_checks_and_role_plays_that_no_longer_pass(env):
+    bad = {"title": "Magazines", "lines": [{**LINE("雑誌を読みました。"), "cue": "magazine"}], "items": ["映画"]}
+    db.add_passage("probe", bad)
+    db.add_passage("roleplay", {"title": "Bad", "lines": [{"partner": "雑誌ですか。", "answer": "はい。"}], "items": []})
+    SV._prune(SV.learner.eligible(), CONCEPTS)
+    assert not any(p["title"] in ("Magazines", "Bad") for k in ("probe", "roleplay") for p in db.unused_passages(k))

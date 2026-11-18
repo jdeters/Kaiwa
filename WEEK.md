@@ -31,7 +31,7 @@ On a busy week, cut in this order: the second roleplay, then one speaking sessio
 
 | Material | Roleplay reading | Roleplay writing | Speaking loop |
 |---|---|---|---|
-| Vocabulary | Anki cards out of learning | Due words chosen to fit the scene | Mature cards (21 days or more) for the warm-up; stories: see FLUENCY.md |
+| Vocabulary | Anki cards out of learning | Due words chosen to fit the scene | Mature cards (21 days or more): warm-up, stories and scripted role-plays (`story_words`) |
 | Grammar | Any chapter completed so far | This week's chapter first | Taught at least one class ago (7 days) **and** through the roleplay gate |
 
 **The roleplay gate.** A new chapter's grammar point reaches the speaking loop once you've used it right the first time in typed roleplay at least 3 times (`grammar_gate_uses`), including the last use. Repeating a form under time pressure can automatize errors; roleplay gives you time to get it right first. Three is the note's starting guess. Chapters completed before `grammar_gate_since` (lesson 12, 2026-11-11) were already in the loop and are grandfathered. Home shows each new point's count (0/3).

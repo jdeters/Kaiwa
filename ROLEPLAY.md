@@ -76,7 +76,7 @@ Reading needs recognition, not the instant retrieval speaking needs, so roleplay
 
 ## Stories: read it, then retell it
 
-**Read a story** (Home) shows the next story from the speaking loop's stock, the same validated stories, written in the reading set. Read it at your own pace, tap words for their reading or English (logged like roleplay taps), show a line's English, and play a line or the whole story. **Done reading** marks it read, and the next speaking session retells it first (from its outline, three times). It's the note's "use finished stories as retell prompts": you meet the story as input first, then produce it. A story you've read waits until it's retold; nothing is generated on the spot.
+**Read a story** (Home) shows the next story from the speaking loop's stock, the same validated stories (written in the speaking set's words, so every word is one you know well). Read it at your own pace, tap words for their reading or English (logged like roleplay taps), show a line's English, and play a line or the whole story. **Done reading** marks it read, and the next speaking session retells it first (from its outline, three times). It's the note's "use finished stories as retell prompts": you meet the story as input first, then produce it. A story you've read waits until it's retold; nothing is generated on the spot.
 
 ## Saved words, for Anki
 
@@ -86,7 +86,7 @@ The word pop-up has **Save**. Saved words wait on the Progress page, and **Downl
 
 Progress in reading and writing is judged only here (`rw_probe_every_days`), never from minutes or message counts. Home shows the check when it's due.
 
-- **Reading.** A story you've never seen, from a stock kept apart (`reading_probes_in_stock`, made in the background with three comprehension questions, never shown anywhere else), at the same coverage as everything else (every word known). Furigana is hidden on known words; taps are counted. The clock runs from showing the story to **Done reading**. Then the story is hidden, and you answer the 3 multiple-choice questions in English and type the readings of up to `reading_probe_kanji` (5) of its known kanji words (whole words, dictionary form for verbs and adjectives, not ones you tapped). Scores: characters a minute, % understood, % of kanji readings right, look-ups.
+- **Reading.** A story you've never seen, from a stock kept apart (`reading_probes_in_stock`, made in the background with three comprehension questions, never shown anywhere else), written in the reading set, the same coverage as typed roleplay (every word known). Furigana is hidden on known words; taps are counted. The clock runs from showing the story to **Done reading**. Then the story is hidden, and you answer the 3 multiple-choice questions in English and type the readings of up to `reading_probe_kanji` (5) of its known kanji words (whole words, dictionary form for verbs and adjectives, not ones you tapped). Scores: characters a minute, % understood, % of kanji readings right, look-ups.
 - **Writing.** An English prompt (`content/writing_prompts.yaml`, in turn) and `writing_probe_s` (5 min) of writing on your own: no hints; romaji → kana and the learned-kanji suggestions stay. The checker marks up to `writing_probe_max_errors` (10) problems. Scores: characters a minute, sentences, mistakes per 100 characters, different known words used, kanji used. The corrections are shown after.
 
 The Progress page charts reading speed, % understood, writing speed and mistakes per 100 characters, one point per check, with a table of every result.

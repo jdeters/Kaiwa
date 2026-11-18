@@ -128,12 +128,17 @@ def readable() -> Profile | None:
 
 
 def story() -> Profile | None:
-    """The known set retell stories and scripted role-plays are written in:
-    the reading set's words with the speaking set's grammar. A story is read
-    and heard before it's told, so recognition is enough for its words; its
-    grammar is spoken under time pressure, so only grammar that passed the
-    gate (Part 3: the fluency loop never uses this week's grammar)."""
-    r, e = readable(), eligible()
+    """The known set retell stories and scripted role-plays are written in.
+    Grammar: always the speaking set's (Part 3: the fluency loop never uses
+    this week's grammar). Words: `story_words` in content/fluency.yaml.
+    "speaking" (the default) is the speaking set, mature cards only (Part 3's
+    fluency-loop vocabulary). "reading" is the wider reading set, on the
+    grounds that a story is read and heard before it's told; it was the
+    earlier choice, when the strict set made thin stories."""
+    e = eligible()
+    if fluency_config.load()["story_words"] != "reading":
+        return e
+    r = readable()
     if r is None or e is None:
         return r or e
     with _lock:
