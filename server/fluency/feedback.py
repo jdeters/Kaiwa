@@ -116,3 +116,14 @@ def locate(said: str, words: list) -> tuple | None:
         return None
     first, last = owner[at], owner[at + len(target) - 1]
     return words[first]["start"], words[last]["end"]
+
+
+def missed_items(model: str, said: str, profile) -> list:
+    """The known words and grammar of the model line that what you said
+    lacks: what a target was about (スーパーマーケットを行きました for 〜に行きました:
+    particle.ni.destination). They come back in the next warm-up (the North
+    Star: repeated errors become due items), in the model's order."""
+    from ..roleplay import tracking
+    have = set(tracking.words_in(said, profile)) | {g for _, _, g in tracking.grammar_spans(said, profile)}
+    want = tracking.words_in(model, profile) + [g for _, _, g in tracking.grammar_spans(model, profile)]
+    return [i for i in dict.fromkeys(want) if i not in have]

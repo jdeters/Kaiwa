@@ -51,9 +51,13 @@ sentence_batch: 10              # items per generation call
 # --- Warm-up: rapid cued sentences, self-checked -----------------------------
 warmup_s: 120                   # ~2 minutes
 warmup_response_s: 8            # the longest one answer may take (recording stops)
-# A sentence you got is rated Hard (not Good) if you started slower than your
-# own median onset, or paused this long or longer inside it (a stall).
+# A sentence you got is rated Hard (not Good) if you started clearly slower than
+# usual (more than warmup_slow_factor × your own median onset), or stalled: more
+# pauses of stall_ms or longer than the sentence has clause boundaries inside
+# it (the North Star: Hard after a mid-clause stall). The factor is my choice:
+# at 1.0, half of all answers you got would be Hard by definition.
 stall_ms: 250                   # the common silent-pause threshold
+warmup_slow_factor: 1.5
 
 # --- The message: plan once, deliver three times ------------------------------
 plan_s: 60                      # planning happens once, before delivery 1

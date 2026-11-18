@@ -63,6 +63,21 @@ def is_clause_boundary(toks: list, k: int) -> bool:
     return False
 
 
+def inner_boundaries(text: str) -> int:
+    """Clause boundaries inside a sentence (not at its end): where a pause is
+    planning, not a stall. 「昨日、友達と映画を見ました。」 has one; a boundary
+    counts only with a word after it (ました。 ends the sentence), and a run of
+    boundaries (見て、) is one."""
+    toks = morph.tokenize(text)
+    word = [t.pos1 not in ("補助記号", "記号", "空白", "助動詞", "助詞") for t in toks]
+    n, prev = 0, False
+    for k in range(len(toks)):
+        b = is_clause_boundary(toks, k) and any(word[k + 1:])
+        n += b and not prev
+        prev = b or (prev and not word[k])
+    return n
+
+
 # ------------------------------------------------------------------ timing
 
 def refine_with_vad(words: list, segments: list) -> list:

@@ -524,7 +524,8 @@ from server.fluency import speaking as SP                       # noqa: E402
 
 def test_warmup_results_become_fsrs_ratings():
     assert SP.rating(False, 600, 900, False) == "again"
-    assert SP.rating(True, 1200, 900, False) == "hard"        # slower than your own median
+    assert SP.rating(True, 1400, 900, False) == "hard"        # clearly slower than your own median
+    assert SP.rating(True, 1200, 900, False) == "good"        # a little slower is normal variation
     assert SP.rating(True, 600, 900, True) == "hard"          # a stall inside the answer
     assert SP.rating(True, 600, 900, False) == "good"
     assert SP.rating(True, None, None, None) == "good"        # no timing (no mic): your mark decides
@@ -534,6 +535,12 @@ def test_stalls_are_pauses_inside_one_answer():
     assert SP.stalled([(0.5, 1.0), (1.4, 2.0)], 250) is True
     assert SP.stalled([(0.5, 1.0), (1.2, 2.0)], 250) is False
     assert SP.stalled([], 250) is None
+    assert SP.stalled([(0.5, 1.0), (1.4, 2.0)], 250, allowed=1) is False     # the pause at 、 is planning
+    assert SP.stalled([(0.5, 1.0), (1.4, 2.0), (2.4, 3.0)], 250, allowed=1) is True
+    from server.fluency import metrics as M
+    assert M.inner_boundaries("映画を見ました。") == 0
+    assert M.inner_boundaries("昨日、友達と映画を見ました。") == 1
+    assert M.inner_boundaries("映画を見て、本を読みました。") == 1
 
 
 def test_median_onset_counts_only_answers_you_got():
@@ -1361,3 +1368,24 @@ def test_a_story_read_in_the_reading_tool_is_the_next_one_retold(env):
     db.set_settings({"task_type": "retell"})
     v = SV.new_session()
     assert db.get_session(v["session_id"])["passage_id"] == last
+
+
+def test_what_a_spoken_target_was_about_comes_back_in_the_warm_up(env):
+    from server.fluency import feedback as FB
+    p = SV.learner.eligible()
+    missed = FB.missed_items("友達と映画を見ました。", "友達を映画を見ました", p)
+    assert "particle.to.with" in missed and "友達" not in missed and "映画" not in missed
+    SV.refill(None, "m")
+    v = SV.new_session()
+    sid = v["session_id"]
+    line = v["plan"]["passage"]["lines"][0]["japanese"]
+    want = FB.missed_items(line, "", p)
+    did = db.add_delivery(sid, 1, "Aoi", 60, "", -0.1, {"words": []}, None)
+    db.add_feedback(did, {"status": "ok", "targets": [{"line": 0, "said": "", "category": "word", "cue": "?",
+                                                       "why": "", "verdict": True}]})
+    assert SV._spoken_errors(p, 0)[:len(want)] == want
+    db.add_feedback(did, {"status": "ok", "targets": [{"line": 0, "said": "", "category": "word", "cue": "?",
+                                                       "why": "", "verdict": False}]})
+    rows = db.feedback_rows()
+    db.update_feedback(rows[0]["id"], {"status": "ok", "targets": []})
+    assert SV._spoken_errors(p, 0) == []                          # marked "not a real mistake": left out

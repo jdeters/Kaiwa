@@ -34,8 +34,34 @@ def _item_order(profile, concepts) -> list:
     by_id = {t["item"]: t for t in pool}
     now = datetime.now(timezone.utc).timestamp()
     since = now - config.load()["warmup_roleplay_errors_days"] * DAY
-    boost = rp_tracking.unresolved_errors(db.roleplay_events(kinds=("error", "use")), since)
+    boost = _spoken_errors(profile, since) + rp_tracking.unresolved_errors(db.roleplay_events(kinds=("error", "use")), since)
     return [by_id[i] for i in speaking.queue(list(by_id), db.cards(), now, boost)]
+
+
+def _spoken_errors(profile, since: float) -> list:
+    """Items behind feedback targets since `since` (newest first) that haven't
+    come up in a warm-up since: what the model line had and you didn't say.
+    Targets you marked as not a real mistake are left out. Order only, as for
+    roleplay errors: the warm-up alone rates the card."""
+    reviewed = {}
+    for r in db.reviews(limit=5000):
+        reviewed[r["item_id"]] = max(reviewed.get(r["item_id"], 0), r["ts"])
+    out = []
+    for row in reversed(db.feedback_rows()):
+        if row["ts"] < since:
+            break
+        d = db.get_delivery(row["delivery_id"])
+        s = d and db.get_session(d["session_id"])
+        lines = s and (s["plan"].get("passage") or {}).get("lines")
+        if not lines:
+            continue
+        key = "answer" if s["plan"].get("task") == "roleplay" else "japanese"
+        for t in row["targets"].get("targets", ()):
+            if t.get("verdict") is False or not 0 <= t.get("line", -1) < len(lines):
+                continue
+            out += [i for i in feedback.missed_items(lines[t["line"]][key], t.get("said", ""), profile)
+                    if reviewed.get(i, 0) < row["ts"]]
+    return list(dict.fromkeys(out))
 
 
 def task_today(cfg: dict | None = None) -> dict:
@@ -376,10 +402,12 @@ def warmup_answer(sid: int, index: int, prompt_end: float, audio: bytes | None, 
         try:
             onset = stt.speech_onset(audio)
             onset_ms = None if onset is None else round(onset * 1000)
-            stalled = speaking.stalled(stt.speech_segments(audio, cfg["stall_ms"]), cfg["stall_ms"])
+            stalled = speaking.stalled(stt.speech_segments(audio, cfg["stall_ms"]), cfg["stall_ms"],
+                                       metrics.inner_boundaries(w["answer"]))
         except Exception:
             pass                                   # timing unavailable: the mark still counts
-    rate = speaking.rating(marked_ok, onset_ms, speaking.median_onset(db.reviews()), stalled)
+    rate = speaking.rating(marked_ok, onset_ms, speaking.median_onset(db.reviews()), stalled,
+                           cfg["warmup_slow_factor"])
     card = db.cards().get(w["item_id"])
     new_card, due = speaking.review(card and card["card"], rate)
     db.set_card(w["item_id"], w["kind"], new_card, due)

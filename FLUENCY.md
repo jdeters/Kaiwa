@@ -98,12 +98,14 @@ Anki decides what's known; Kaiwa schedules how readily it comes out when spoken.
 | Warm-up result | Rating |
 |---|---|
 | You marked it missed | Again |
-| You got it, but started slower than your own median onset, or paused `stall_ms` (250 ms) or more inside it | Hard |
+| You got it, but started clearly slower than usual (more than `warmup_slow_factor`, 1.5, × your own median onset), or stalled: more pauses of `stall_ms` (250 ms) or longer than the sentence has clause boundaries inside it | Hard |
 | You got it, smoothly | Good |
+
+The North Star's rule is Hard after a *mid-clause* stall. The warm-up has no transcript to place a pause, so the model sentence stands in: 「昨日、友達と映画を見ました。」 allows one pause (at 、), and only pauses beyond that are stalls. "Slower than your median" alone made half of all answers you got Hard by definition (12 of 14 in the first six sessions), and Hard both shortens a card's interval and raises its difficulty; 1.5× is my choice, tunable.
 
 **You judge correctness; the app judges speed.** Speech recognition is not trusted to say whether you said the right thing (it often has the right sounds in the wrong spelling, and hints would make it hear what you meant). It only times you.
 
-The warm-up serves due items first, then words you got wrong in typed roleplay lately (ROLEPLAY.md: order only, never a rating), then items never spoken, then those due soonest. This schedule is the North Star's low-confidence proposal: watch it, don't assume it.
+The warm-up serves due items first, then recent mistakes (order only, never a rating): what a feedback target was about (the words and grammar of the model line you didn't say, until the item next comes up in a warm-up; targets you marked as not a real mistake are left out; the North Star: repeated errors become due items) and words and grammar you got wrong in typed roleplay lately (ROLEPLAY.md); then items never spoken, then those due soonest. This schedule is the North Star's low-confidence proposal: watch it, don't assume it.
 
 Code: [server/fluency/speaking.py](server/fluency/speaking.py).
 

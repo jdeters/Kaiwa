@@ -93,7 +93,7 @@ The Progress page charts reading speed, % understood, writing speed and mistakes
 
 ## Roleplay mistakes in the speaking warm-up
 
-A word you got wrong in typed roleplay, and haven't written correctly since (without a hint), moves up in the speaking warm-up for `warmup_roleplay_errors_days` (14): after what's due, before new items. Only words already in the speaking set (the fluency gate) qualify. It only changes the order: the word's speaking card is still rated by the warm-up alone, and nothing goes to Anki.
+A word or grammar point you got wrong in typed roleplay, and haven't written correctly since (without a hint), moves up in the speaking warm-up for `warmup_roleplay_errors_days` (14): after what's due, before new items. Only words already in the speaking set (the fluency gate) qualify. It only changes the order: the word's speaking card is still rated by the warm-up alone, and nothing goes to Anki.
 
 ## Is it working? (the note's open questions)
 
