@@ -16,14 +16,19 @@ word_min_stability_days: 21     # ≥ 3 weeks at ≥ 90% recall: consolidated (A
 word_min_interval_days: 21      # the interval fallback for the above
 word_min_retrievability: 0.9    # predicted recall right now (an overdue card can fall below it)
 word_max_lapses: 4              # repeated forgetting = unstable; leech-tagged cards are excluded
-# Grammar reaches the speaking loop once its chapter was taught at least one
-# class ago (weekly classes: 7 days; Part 3) and, for chapters completed on or
-# after grammar_gate_since, once it passed the roleplay gate: used correctly
-# (right the first time) in typed roleplay at least grammar_gate_uses times,
-# including the last use. Part 3 calls 3 "a starting guess to adjust".
-# Chapters before grammar_gate_since are grandfathered: already in the loop.
-grammar_min_days_since_chapter: 7
+# Grammar is taught when you mark it (a lesson in Settings → Grammar, or a
+# single point), with no clock. It then moves through stages (server/learner/
+# stages.py; "Part 3: Session planner"): taught → practicing (first right use
+# in roleplay) → speaking-ready (grammar_gate_uses uses right the first time,
+# on at least grammar_gate_days different days, the last one right) → back to
+# practicing if it draws grammar_return_corrections corrections in its last
+# grammar_return_window fluency uses. Points taught before grammar_gate_since
+# start speaking-ready (they were already in the loop). Starting guesses.
+grammar_min_days_since_chapter: 0
 grammar_gate_uses: 3
+grammar_gate_days: 2
+grammar_return_corrections: 2
+grammar_return_window: 3
 grammar_gate_since: "2026-11-11"
 # Words need Anki evidence (a card passing the thresholds above). Textbook-only
 # words (no card) have none: having met a word in a lesson doesn't show it's
@@ -136,7 +141,6 @@ calibration_clips_max: 20       # recordings kept for hand-checking; the rest ar
 # leeches still exclude a word; textbook-only words still need a card.
 roleplay_word_min_interval_days: 1
 roleplay_word_min_retrievability: 0.0
-roleplay_grammar_min_days: 0    # roleplay uses a chapter's grammar as soon as it's taught (Part 3)
 roleplay_partner_drafts: 3      # drafts per partner turn before the valid sentences are salvaged
 roleplay_pool_grammar: 2        # a scene chooses 2–3 targets from this many grammar points…
 roleplay_pool_words: 8          # …and this many words (due, looked up, got wrong), the ones that fit one situation
@@ -160,9 +164,17 @@ writing_probe_max_errors: 10    # the check marks up to this many in a writing c
 # already in the speaking set; their FSRS ratings come from the warm-up alone.
 warmup_roleplay_errors_days: 14
 
-# --- The weekly routine ("Part 3: Weekly routine"; server/week.py) -------------
-# The class day is a setting (Settings → Your week). Friday and Sunday are
-# Anki-only days. The note's schedule and thresholds are untested design.
+# --- The session planner ("Part 3: Session planner"; server/planner.py) -------
+# Each session is planned from your state, not the calendar: a short (~12 min)
+# or full (~25 min) session, any day. Starting guesses, to tune.
+probe_min_sessions: 4           # a progress check needs probe_every_days AND this many sessions since the last
+stale_backlog_sessions: 3       # a point taught this many sessions ago and never in roleplay leads the next one
+rolling_days: 7                 # rolling targets, instead of a streak…
+rolling_fluency_min: 3          # …this many fluency sessions…
+rolling_roleplay_min: 1         # …and this many roleplays while any points are taught or practicing
+break_reuse_days: 7             # a break longer than this: the first session retells a story you've practised
+break_recheck_days: 14          # longer than this: it leads with roleplay on the most recent practicing points
+sitting_window_min: 120         # activities started within this of a session's start belong to it
 anki_review_cap: 80             # daily Anki reviews: past this, pause importing saved words first
 anki_saved_deck: "Kaiwa"        # saved words import into their own deck (set a small daily new-card limit on it in Anki)
 teacher_min_checked: 10         # corrections your teacher checked before trust is judged…

@@ -277,14 +277,30 @@ def _warmup_queue(profile, concepts, cfg) -> list:
     return out
 
 
-def new_session(kind: str = "daily") -> dict:
-    """Start a session from the stock. Never calls the LLM."""
+def _practised_story(stories, concepts):
+    """A story you've already told that still fits the known set, the one told
+    longest ago (Part 3: after a break, or with too few fresh stories, retell
+    known material)."""
+    for p in reversed(db.used_passages("daily", 50)):
+        if content.has_cues(p) and content.check_lines([l["japanese"] for l in p["lines"]], stories, concepts).valid:
+            return p
+    return None
+
+
+def new_session(kind: str = "daily", reuse: bool = False) -> dict:
+    """Start a session from the stock. Never calls the LLM. reuse: retell a
+    story you've practised before (the planner, after a break)."""
     cfg = config.load()
+    db.log_activity("fluency" if kind == "daily" else "probe:speaking", cfg["sitting_window_min"] * 60)
     warning = learner.prepare_session()["warning"]
     profile, concepts = learner.eligible(), learner._cache["concepts"]
     passage, task = None, task_today(cfg)["task"] if kind == "daily" else "retell"
     stories = _story_profile()
-    if task == "roleplay":
+    reused = False
+    if kind == "daily" and reuse:
+        passage = _practised_story(stories, concepts)
+        task, reused = ("retell", True) if passage else (task, False)
+    if task == "roleplay" and passage is None:
         for p in db.unused_passages("roleplay"):
             texts = [t["partner"] for t in p["lines"]] + [t["answer"] for t in p["lines"]]
             if content.check_lines(texts, stories, concepts).valid:
@@ -293,12 +309,15 @@ def new_session(kind: str = "daily") -> dict:
         if passage is None:
             task = "retell"                     # no role-play in stock: a story today instead
             warning = (warning + " " if warning else "") + "No role-play in stock yet, so today is a story."
-    if task == "retell":
+    if task == "retell" and passage is None:
         # cued first; among those, a story you've already read in the reading tool comes first
         for p in rp_probes.read_first(sorted(db.unused_passages(kind), key=lambda p: not content.has_cues(p))):
             if content.check_lines([l["japanese"] for l in p["lines"]], stories, concepts).valid:
                 passage = p
                 break
+        if passage is None and kind == "daily":        # no fresh story fits yet: retell a known one
+            passage = _practised_story(stories, concepts)
+            reused = passage is not None
     queue = _warmup_queue(profile, concepts, cfg) if kind == "daily" else []
     if kind == "daily":
         st = session.start(session.PHASES, 3)
@@ -313,7 +332,8 @@ def new_session(kind: str = "daily") -> dict:
     if not stt.available():
         st = session.degrade(st, "asr", "speech recognition unavailable: timing only, no transcripts")
     limit = first_limit(cfg) if kind == "daily" and task == "retell" else None
-    plan = {"task": task, "warmup": queue, "passage": passage, "listeners": cfg["listeners"], "warning": warning,
+    plan = {"task": task, "warmup": queue, "passage": passage, "reused": reused, "listeners": cfg["listeners"],
+            "warning": warning,
             "tts": tts.voicevox_up() or tts.engine_up("aivis")}
     sid = db.create_session(kind, passage and passage["id"], limit, st.to_dict(), plan)
     _sweep_tmp(sid)

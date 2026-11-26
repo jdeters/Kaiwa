@@ -20,9 +20,8 @@ time or destination credits neither.
 
 What the log is used for: a word you looked up or got wrong comes back soon
 in a new scene; a word a recent scene was built around is left for a while,
-so it meets new frames rather than the same one. Grammar from a new chapter
-reaches the speaking loop only after it passes the roleplay gate
-(grammar_gate below; Part 3: used correctly three times, including the last).
+so it meets new frames rather than the same one. The grammar events are the
+evidence for each point's stage (server/learner/stages.py).
 """
 import random
 import time
@@ -84,28 +83,6 @@ def learner_events(attempts: list, hinted: set, profile: Profile) -> list:
                 out.append((w, "error", ""))
             else:
                 out.append((w, "use", "hint" if w in hinted else "repaired" if w in wrong_first else ""))
-    return out
-
-
-def grammar_gate(events: list, concepts, uses: int) -> dict:
-    """Has each grammar concept passed the roleplay gate? Part 3: used
-    correctly at least `uses` times, including the last use. A use is correct
-    when it was right the first time: one fixed after a mark ("repaired") or
-    left wrong ("error") is not. events: roleplay events (use / error), oldest
-    first. Returns {concept: {"correct", "uses", "last_ok", "passed"}}."""
-    concepts = set(concepts)
-    out = {c: {"correct": 0, "uses": 0, "last_ok": False, "passed": False} for c in concepts}
-    for e in events:
-        c = e["item_id"]
-        if c not in concepts or e["kind"] not in ("use", "error"):
-            continue
-        ok = e["kind"] == "use" and not e.get("detail")
-        g = out[c]
-        g["uses"] += 1
-        g["correct"] += ok
-        g["last_ok"] = ok
-    for g in out.values():
-        g["passed"] = g["correct"] >= uses and g["last_ok"]
     return out
 
 

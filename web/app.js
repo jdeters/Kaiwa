@@ -27,7 +27,7 @@ function show(view) {
   if (view === "calibration") loadCalibration();
   else if (cal.audio) { cal.audio.pause(); cal.audio = null; }
   if (view === "settings") loadSettings();
-  if (view === "note" && typeof wkNote === "function") wkNote();
+  if (view === "note" && typeof planNote === "function") planNote();
 }
 $$(".nav-btn").forEach(b => b.addEventListener("click", () => show(b.dataset.view)));
 
@@ -94,7 +94,7 @@ async function loadHome() {
   const greet = hour < 11 ? "おはよう" : hour < 18 ? "こんにちは" : "こんばんは";
   $("#greeting").textContent = `${greet}、${p.name || ""}さん！`;
   const s = await api.get("/api/fluency/stock").catch(() => null);
-  const wk = typeof wkHome === "function" ? await wkHome() : null;    // week.js: the day's plan (first: it decides the checks)
+  const plan = typeof planHome === "function" ? await planHome() : null;   // plan.js: today's session (first: it decides the checks)
   if (typeof rdHome === "function") rdHome();     // reading.js: stories and the reading & writing check
   $("#home-stock").innerHTML = !s ? "" : s.warning ? `${icon("info")} ${esc(s.warning)}`
     : `${s.passages} stories ready · warm-up sentences for ${s.sentence_items} items`;
@@ -105,7 +105,7 @@ async function loadHome() {
   }).catch(() => {});
   const pr = await api.get("/api/fluency/progress").catch(() => null);
   // with a weekly plan, the progress checks share practice day 4 and alternate (Part 3)
-  const due = pr && pr.status.due && pr.status.stock > 0 && (!wk || wk.class_weekday == null || wk.check === "speaking");
+  const due = pr && pr.status.stock > 0 && (plan ? plan.probe === "speaking" : pr.status.due);   // the planner alternates checks
   $("#card-probe").classList.toggle("hidden", !due);
   if (due && !pr.status.count) $("#probe-text").textContent = "Your first one: a story you haven't practised, told once " +
     "with no clock and no feedback, then once in English. It's the starting point of your progress chart.";
@@ -315,7 +315,8 @@ async function loadSettings() {
   $("#intonation-val").textContent = `${$("#set-intonation").value}×`;
   $("#set-clips").checked = !!p.settings.keep_calibration_clips;
   $("#set-task").value = p.settings.task_type || "auto";
-  $("#set-class-day").value = p.settings.class_weekday ?? "";
+  const rest = (p.settings.rest_days || []).map(String);
+  $$(".rest-days input").forEach(c => { c.checked = rest.includes(c.value); });
   renderLearnerStatus(); // async
   loadGrammar();         // async
 
@@ -597,7 +598,7 @@ $("#save-settings").addEventListener("click", async () => {
     intonation: parseFloat($("#set-intonation").value),
     keep_calibration_clips: $("#set-clips").checked,
     task_type: $("#set-task").value,
-    class_weekday: $("#set-class-day").value === "" ? null : +$("#set-class-day").value,
+    rest_days: $$(".rest-days input").filter(c => c.checked).map(c => +c.value),
   };
   patch.backup_freq = $("#set-backup-freq").value;
   const keyVal = $("#set-apikey").value.trim();

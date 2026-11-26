@@ -158,7 +158,7 @@ said with this vocabulary, change the goal, not the words.
 
 
 def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: list = (),
-                 rng: random.Random | None = None, attempts: int = 3) -> tuple:
+                 rng: random.Random | None = None, attempts: int = 3, writer: Profile | None = None) -> tuple:
     """draft(messages) -> dict (the LLM with the partner's system prompt and
     SCENE_SCHEMA). A scene whose key words the learner doesn't know is sent back
     for a redesign. Returns (scene, targets it uses)."""
@@ -170,7 +170,8 @@ def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: li
         scene = draft(messages)
         unknown = [w for w in scene.get("key_words") or []
                    if any(v.kind == "vocab" for v in validator.validate(w, profile, concepts).violations)]
-        problems = step_problems(scene.get("steps"), profile, concepts, words & set(scene.get("targets") or ()))
+        problems = step_problems(scene.get("steps"), profile, concepts, words & set(scene.get("targets") or ()),
+                                 writer)
         if best is None or len(unknown) + len(problems) < best[1]:
             best = (scene, len(unknown) + len(problems))
         if not unknown and not problems:
@@ -194,15 +195,17 @@ def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: li
     return scene, targets
 
 
-def step_problems(steps, profile: Profile, concepts: dict, word_targets: set) -> list:
+def step_problems(steps, profile: Profile, concepts: dict, word_targets: set, writer: Profile | None = None) -> list:
     """Why a scene's steps can't be used: a missing plan, a line outside the
-    learner's Japanese, or a partner line that gives away a word target."""
+    learner's Japanese (the partner's in what they read, profile; theirs in
+    what they may write, writer, which includes grammar only just taught), or
+    a partner line that gives away a word target."""
     if not steps or len(steps) < 2:
         return ["the plan needs 2 to 4 steps"]
     out = []
     for k, st in enumerate(steps, 1):
-        for who in ("partner", "learner"):
-            r = validator.validate(st.get(who) or "", profile, concepts)
+        for who, prof in (("partner", profile), ("learner", writer or profile)):
+            r = validator.validate(st.get(who) or "", prof, concepts)
             out += [f"step {k} {who} 「{st.get(who)}」: {v}" for v in r.violations]
         out += [f"step {k} partner: {v}" for v in _target_violations(st.get("partner") or "", profile, word_targets)]
     return out

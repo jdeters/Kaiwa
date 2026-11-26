@@ -38,7 +38,7 @@ $("#flu-skip").addEventListener("click", () => fluAct("skip"));
 $("#flu-abort").addEventListener("click", () => { if (confirm("End this session now?")) fluAct("abort"); });
 $("#flu-furigana").addEventListener("change", e => $("#flu-body").classList.toggle("no-furigana", !e.target.checked));
 
-async function fluStart(kind = "daily") {
+async function fluStart(kind = "daily", reuse = false) {
   show("fluency");
   const resume = flu.sid && flu.v && flu.v.kind === kind && !["done", "aborted"].includes(flu.v.state.phase);
   $("#flu-body").innerHTML = fluLoading(resume ? "Picking up where you left off…" : "Checking what you know…");
@@ -46,7 +46,7 @@ async function fluStart(kind = "daily") {
   let v;
   if (resume) v = await api.get(`/api/fluency/sessions/${flu.sid}`);
   else {
-    const r = await fetch(`/api/fluency/sessions?kind=${kind}`, { method: "POST" });
+    const r = await fetch(`/api/fluency/sessions?kind=${kind}${reuse ? "&reuse=true" : ""}`, { method: "POST" });
     v = await r.json();
     if (!r.ok) { $("#flu-body").innerHTML = `<div class="scene-card">⚠️ ${esc(v.error || "Couldn't start")}</div>`; return; }
     Object.assign(flu, { sid: v.session_id, warm: 0, warmEnd: null, warmMarks: [], pending: [] });

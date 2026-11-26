@@ -168,6 +168,7 @@ def flow(tmp_path, monkeypatch):
     db.init()
     monkeypatch.setattr(learner, "profile", lambda: P)
     monkeypatch.setattr(learner, "readable", lambda: P)
+    monkeypatch.setattr(learner, "writable", lambda: P)
     monkeypatch.setitem(learner._cache, "concepts", CONCEPTS)
     monkeypatch.setattr(learner, "tokens", lambda text, reading=None, tags=None: [{"surface": text, **t} for t in tags or [] if t])
     monkeypatch.setattr(learner, "show", lambda text: text)
@@ -318,17 +319,6 @@ def test_grammar_is_credited_only_when_one_known_concept_fits():
     assert [c for _, _, c in tracking.grammar_spans("友達に本を読みました。", P)] == \
         ["particle.wo.object", "verb.mashita"]
     assert [c for _, _, c in tracking.grammar_spans("土曜に行きました。", P)] == ["particle.ni.time", "verb.mashita"]
-
-
-def test_grammar_gate_needs_three_right_first_time_including_the_last():
-    ev = lambda kind, detail="": {"item_id": "g", "kind": kind, "detail": detail}
-    gate = lambda events: tracking.grammar_gate(events, {"g"}, 3)["g"]["passed"]
-    assert not gate([ev("use"), ev("use")])                                   # two
-    assert gate([ev("use"), ev("error"), ev("use"), ev("use")])               # three, last right
-    assert not gate([ev("use"), ev("use"), ev("use"), ev("error")])           # the last was wrong
-    assert not gate([ev("use"), ev("use"), ev("use", "repaired")])            # fixed after a mark isn't right
-    assert gate([ev("use"), ev("use"), ev("use", "hint")]) is False           # a hint is help, not right first time
-    assert tracking.grammar_gate([], {"g"}, 3)["g"] == {"correct": 0, "uses": 0, "last_ok": False, "passed": False}
 
 
 def test_this_weeks_grammar_leads_the_pool_even_after_the_last_scene_used_it():
@@ -499,32 +489,6 @@ def test_saved_words_export_as_an_anki_import_file(flow):
     body = out.body.decode()
     assert body.startswith("#separator:tab") and "試合\tしあい\tmatch\t誰の試合" in body
     assert api.saved()["words"] == [] and api.save({"word": "試合"})["saved"]       # exported: can save again
-
-
-def test_new_chapters_grammar_stays_out_of_speaking_until_it_passes_the_gate(monkeypatch, tmp_path):
-    from datetime import date, timedelta
-    from server.learner import profile as profile_store
-    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "k.db"))
-    db.init()
-    old, new = (date.today() - timedelta(days=40)).isoformat(), (date.today() - timedelta(days=8)).isoformat()
-    lcfg = {"textbooks": {"jfbp-r4-kana": {**{str(n): old for n in range(1, 12)}, "12": new}}}
-    monkeypatch.setattr(profile_store, "load_config", lambda: lcfg)
-    real = fluency_config.load
-    monkeypatch.setattr(fluency_config, "load", lambda: {**real(), "grammar_gate_since": new})
-    g = learner.grammar_gate()
-    assert set(g["gated"]) == set(grammar.load_textbook("jfbp-r4-kana")["lessons"][12])   # lessons 1–11 grandfathered
-    snap = {"words": [], "phrases": [], "grammar": [], "evidence": True}
-    monkeypatch.setitem(learner._cache, "mtime", "test-gate")
-    cut = lambda: set(learner._cut(Profile(snap), fluency_config.load(), "eligible", gate=True)[0].grammar)
-    assert "particle.ga.subject" not in cut() and "conj.ga.but" in cut()       # 8 days, but not passed yet
-    db.add_roleplay_events(1, None, [("particle.ga.subject", "use", "")] * 3)
-    assert "particle.ga.subject" in cut()                                      # three right: in the speaking loop
-    db.add_roleplay_events(1, None, [("particle.ga.subject", "error", "")])
-    assert "particle.ga.subject" not in cut()                                  # the last use was wrong: out again
-    # roleplay reads and writes it as soon as the chapter is completed
-    rcfg = {**fluency_config.load(), "grammar_min_days_since_chapter": 0}
-    assert "particle.ga.subject" in set(learner._cut(Profile(snap), rcfg, "readable")[0].grammar)
-
 
 def test_a_scene_whose_steps_cant_be_said_is_redesigned():
     bad = {**SCENE, "steps": [{"do": "Ask the season", "partner": "季節はいつですか。", "learner": "夏です。"},

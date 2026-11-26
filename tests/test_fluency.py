@@ -29,7 +29,7 @@ def card(**kw):
 
 CONFIG_KEYS = {   # the defaults the plan and FLUENCY.md describe
     "word_min_stability_days": 21, "word_min_interval_days": 21, "word_max_lapses": 4,
-    "word_min_retrievability": 0.9, "word_requires_anki_card": True, "grammar_min_days_since_chapter": 7,
+    "word_min_retrievability": 0.9, "word_requires_anki_card": True, "grammar_min_days_since_chapter": 0,
     "max_repair_attempts": 3, "max_regenerations": 2, "pause_min_ms": 250, "stall_ms": 250,
     "warmup_s": 120, "plan_s": 60, "delivery_ratios": [1.0, 0.75, 0.5],
     "first_delivery_initial_s": 60, "first_delivery_min_s": 45, "first_delivery_max_s": 180,
@@ -91,10 +91,10 @@ def test_overdue_card_whose_recall_has_decayed_is_ineligible():
     assert E.card_eligible(card(last_review=NOW - 20 * DAY), CFG, NOW)[0]
 
 
-def test_grammar_chapter_needs_one_class_ago():
+def test_a_lesson_counts_from_the_day_it_is_marked():
     today = date(2026, 11, 1)
-    assert not E.lesson_eligible(today - timedelta(days=6), today, CFG)
-    assert E.lesson_eligible(today - timedelta(days=7), today, CFG)
+    assert E.lesson_eligible(today, today, CFG)                    # no clock: taught when marked
+    assert not E.lesson_eligible(today, today, {**CFG, "grammar_min_days_since_chapter": 7})
     assert not E.lesson_eligible(None, today, CFG)              # no completion date
 
 
@@ -117,7 +117,8 @@ def test_eligible_snapshot_keeps_only_well_known_material():
     now = NOW
     today = date.fromtimestamp(now)
     dates = {"jfbp-r4-kana": {6: today - timedelta(days=30), 11: today - timedelta(days=4)}}
-    lessons_only = {**CFG, "word_requires_anki_card": False}        # textbook words by lesson date
+    lessons_only = {**CFG, "word_requires_anki_card": False,        # textbook words by lesson date
+                    "grammar_min_days_since_chapter": 7}
     snap, report = E.eligible_snapshot(_snapshot(), lessons_only, dates,
                                        lambda lessons: grammar.known_concepts(lessons), now)
     assert [w["lemma"] for w in snap["words"]] == ["映画", "reading:あした"]

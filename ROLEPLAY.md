@@ -27,7 +27,7 @@ At the start of a scene the app reads Anki again (read-only; if Anki is closed, 
 2. **Words due in Anki** now or within `roleplay_due_window_days` (1), most overdue first. A card's due date is its last review plus its interval.
 3. The rest, by how soon they're due.
 
-Words a scene was built around in the last `roleplay_fresh_sessions` (3) scenes go to the back, so a word meets new frames rather than the same one. Claude then picks the 2–3 that fit one situation together; forcing unrelated words into one story made it incoherent (Peng et al. 2023). Grammar comes from a pool of `roleplay_pool_grammar` (2). **This week's chapter comes first:** the new chapter's grammar that hasn't passed the roleplay gate (FLUENCY.md) leads the pool, newest chapter first, and the scene must include one of them as a target, in a situation where it comes up on its own (never a goal built around the pattern). That's Part 3's first two practice days after class: the first scene produces the new chapter, the second uses the same grammar in a new situation. The rest of the pool is random, avoiding the last scene's. Words are tracked by lemma (word ids of the learner profile: 見ました and みる are both 見る), grammar by concept id.
+Words a scene was built around in the last `roleplay_fresh_sessions` (3) scenes go to the back, so a word meets new frames rather than the same one. Claude then picks the 2–3 that fit one situation together; forcing unrelated words into one story made it incoherent (Peng et al. 2023). Grammar comes from a pool of `roleplay_pool_grammar` (2). **New grammar comes first:** points taught or practicing (PLANNER.md) lead the pool, the oldest first (after a long break, the most recently practicing), and the scene must include one of them as a target, in a situation where it comes up on its own (never a goal built around the pattern). The rest of the pool is random, avoiding the last scene's. Words are tracked by lemma (word ids of the learner profile: 見ました and みる are both 見る), grammar by concept id.
 
 ## Reading: furigana on tap
 
@@ -51,7 +51,7 @@ Why hide it: trying to recall a reading before checking it is retrieval practice
 | use | you wrote it, outside any mistake left standing (detail: `repaired` after your fix, `hint`) | evidence it's usable; clears a lookup |
 | error | you wrote it inside a mistake that stayed wrong | bringing it back soon |
 
-Grammar gets the same `use` and `error` events, by concept id, from the patterns the validator detects in your final reply. A pattern counts only when exactly one known concept fits it: a bare に that could be time or destination credits neither. These events are the roleplay gate's evidence: a new chapter's point reaches the speaking loop after 3 uses right the first time, including the last (FLUENCY.md).
+Grammar gets the same `use` and `error` events, by concept id, from the patterns the validator detects in your final reply. A pattern counts only when exactly one known concept fits it: a bare に that could be time or destination credits neither. These events move each point through its stages: taught, practicing, speaking-ready (PLANNER.md).
 
 Nothing here goes to Anki or the speaking schedule: Anki stays the only source of grades. Reading a word isn't recalling it, and no study shows whether in-context evidence should move a spaced-repetition schedule (Paddags et al. 2024 credited a word only after attempted recall). Roleplay mistakes do move words and grammar up in the speaking warm-up, but only its order (below).
 
@@ -73,7 +73,7 @@ The note's key evidence (Peng et al. 2023, 28 learners, posttest two days later)
 
 ## The known set for reading
 
-Reading needs recognition, not the instant retrieval speaking needs, so roleplay uses a wider known set than the fluency gate. Any word whose Anki card has **graduated to review** counts (`roleplay_word_min_interval_days: 1`, `roleplay_word_min_retrievability: 0.0`). Lapses and leeches still exclude a word, and textbook-only words still need a card. Grammar counts as soon as its chapter is completed (`roleplay_grammar_min_days: 0`): roleplay is where a new chapter is first produced (Part 3), so it can't wait for the speaking loop's rule. On 2026-11-11 that came to 435 words, against 196 for speaking.
+Reading needs recognition, not the instant retrieval speaking needs, so roleplay uses a wider known set than the fluency gate. Any word whose Anki card has **graduated to review** counts (`roleplay_word_min_interval_days: 1`, `roleplay_word_min_retrievability: 0.0`). Lapses and leeches still exclude a word, and textbook-only words still need a card. Grammar follows its stage (PLANNER.md): a point only just taught is something you write (a scene target), not yet something the partner writes; once you've used it right once (practicing), the partner's lines may use it too. On 2026-11-11 that came to 435 words, against 196 for speaking.
 
 ## Stories: read it, then retell it
 

@@ -54,13 +54,14 @@ def recent():
 
 
 @router.post("/sessions")
-def start(kind: str = "daily"):    # sync: refreshes the known set from Anki
-    """kind: daily (practice) or probe (the progress check, on an unseen story)."""
+def start(kind: str = "daily", reuse: bool = False):    # sync: refreshes the known set from Anki
+    """kind: daily (practice) or probe (the progress check, on an unseen story).
+    reuse: retell a story you've practised (the planner, after a break)."""
     if not learner.profile():
         return JSONResponse({"error": "no learner profile yet: build it from Anki in Settings"}, status_code=409)
     if kind not in ("daily", "probe"):
         return JSONResponse({"error": f"unknown kind {kind!r}"}, status_code=400)
-    return service.new_session(kind)
+    return service.new_session(kind, reuse)
 
 
 @router.get("/sessions/{sid}")

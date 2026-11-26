@@ -644,7 +644,7 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
                      padding: 1px 7px; margin-left: 3px; }
 .rd-kanjibar { margin: 6px 0; }
 
-/* ---------------------------------------------------------------- the week (week.js) */
+/* ---------------------------------------------------------------- the session planner (plan.js) */
 .week-card:empty { display: none; }
 .week-card { margin-top: 20px; padding: 16px 20px; border-radius: var(--radius);
   background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow); }
@@ -658,3 +658,11 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .wk-teacher button { font-size: .75rem; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px;
   background: var(--panel); color: var(--sub); cursor: pointer; }
 .wk-teacher button.on { background: var(--accent-soft); color: var(--ink); border-color: var(--accent); }
+.wk-steps li.done { color: var(--sub); }
+.plan-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 8px 0; }
+.plan-opt { text-align: left; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--panel); color: var(--ink); cursor: pointer; display: flex; flex-direction: column; gap: 4px; font: inherit; }
+.plan-opt:hover { border-color: var(--accent); }
+.plan-opt.suggested { border-color: var(--accent); background: var(--accent-soft); }
+.rest-days { border: none; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.rest-days legend { padding: 0; margin-bottom: 4px; }

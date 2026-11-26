@@ -192,7 +192,7 @@ const rpKinds = marks => marks.map(m => `<li>${m.start == null ? "Somewhere: " :
    (how often the checker is right is one of the plan's open questions) */
 function rpAnswers(list, mid) {
   // when your teacher often disagreed with Kaiwa, corrections are shown as suggestions (Part 3)
-  const sug = typeof wkState !== "undefined" && wkState?.teacher?.suggestions;
+  const sug = typeof planState !== "undefined" && planState?.teacher?.suggestions;
   return list.map(e => `<div class="fixline">${icon("pencil")} ${sug ? `<small class="sub">Suggestion:</small> ` : ""}<span class="wrong">${esc(e.wrong)}</span> → ` +
     `<span class="right">${esc(e.right)}</span> <small class="sub">${esc(e.label)}</small>` +
     `<br><span class="why">${esc(e.explanation || "")}</span>` +

@@ -47,11 +47,11 @@ def _last_partner_line(messages: list) -> str:
 
 
 def _focus_grammar() -> list:
-    """The new chapters' grammar that hasn't passed the roleplay gate yet,
-    newest chapter first: what a scene is built around this week (Part 3)."""
-    g = learner.grammar_gate()
-    held = [c for c, w in g["gated"].items() if not g["status"][c]["passed"]]
-    return sorted(held, key=lambda c: g["gated"][c]["completed"], reverse=True)
+    """Grammar a scene is built around first: points taught or practicing,
+    the planner's order (the oldest first; after a long break, the most
+    recently practicing first: server/planner.py)."""
+    from .. import planner
+    return planner.roleplay_focus()
 
 
 @router.post("/sessions")
@@ -60,15 +60,17 @@ def start():                                  # sync: designs the scene with Cla
     if err:
         return _err(err, 503)
     warning = learner.prepare_session()["warning"]      # today's Anki reviews: what's due now
-    profile, concepts = learner.readable(), learner._cache["concepts"]
+    db.log_activity("roleplay", config.load()["sitting_window_min"] * 60)
+    profile, writer, concepts = learner.readable(), learner.writable(), learner._cache["concepts"]
     client, model = _llm()
     cfg, rng, events = config.load(), random.Random(), db.roleplay_events()
-    items = content.items(profile, concepts)
+    items = content.items(writer, concepts)          # targets may be grammar only just taught
     pool = (tracking.pick_grammar(items, events, cfg, rng, focus=_focus_grammar())
             + tracking.pick_words(items, profile, events, cfg, rng=rng))
     draft = content.claude_json(client, model, partner.system_prompt(profile, concepts), partner.SCENE_SCHEMA)
     try:
-        scene, targets = partner.design_scene(draft, profile, concepts, pool, db.recent_roleplay_titles())
+        scene, targets = partner.design_scene(draft, profile, concepts, pool, db.recent_roleplay_titles(),
+                                              writer=writer)
     except Exception as e:
         return _err(f"Couldn't design a scene: {e}", 502)
     sid = db.create_roleplay(scene, targets)
@@ -121,7 +123,7 @@ def _finished(m_id: int, session_id: int, attempts: list):
     msgs = db.roleplay_messages(session_id)
     since = max((m["ts"] for m in msgs if m["role"] == "partner" and m["id"] < m_id), default=0)
     hinted = {e["item_id"] for e in db.roleplay_events(session_id, ("hint",)) if e["ts"] >= since}
-    db.add_roleplay_events(session_id, m_id, tracking.learner_events(attempts, hinted, learner.readable()))
+    db.add_roleplay_events(session_id, m_id, tracking.learner_events(attempts, hinted, learner.writable()))
 
 
 @router.post("/sessions/{sid}/write")
@@ -428,6 +430,7 @@ def start_reading():
     if p is None:
         return _err("No unseen story for a reading check yet: one is made in the background when Claude is reachable.")
     db.passage_used(p["id"])
+    db.log_activity("probe:reading", config.load()["sitting_window_min"] * 60)
     pid = db.create_probe("reading", p["id"], {"title": p["title"], "lines": p["lines"],
                                                "questions": p["meta"]["questions"], "lookups": []})
     return {"probe_id": pid, "title": p["title"], "lines": _story_lines(p, profile)}
@@ -499,6 +502,7 @@ def start_writing():
     if learner.profile() is None:
         return _err(learner.NO_PROFILE, 503)
     prompt = probes.next_prompt(db.probes("writing"))
+    db.log_activity("probe:reading", config.load()["sitting_window_min"] * 60)
     pid = db.create_probe("writing", None, {"prompt": prompt})
     return {"probe_id": pid, "prompt": prompt, "seconds": config.load()["writing_probe_s"]}
 

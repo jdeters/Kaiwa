@@ -34,7 +34,7 @@
         </div>
       </header>
       <div id="setup-banner" class="setup-banner hidden"></div>
-      <div class="week-card" id="card-week"></div>
+      <div class="week-card" id="card-plan"></div>
       <div class="mode-card probe hidden" id="card-probe">
         <svg class="icon mode-icon"><use href="/static/icons.svg#trending-up"/></svg>
         <div><h3>Progress check due <small>~5 min</small></h3>
@@ -85,7 +85,7 @@
     <section id="view-note" class="view hidden">
       <header class="chat-head">
         <button id="note-back" class="icon-btn" title="Back"><svg class="icon"><use href="/static/icons.svg#arrow-left"/></svg></button>
-        <div class="chat-title"><h2>Notes for class</h2><small class="sub">This week, from typed roleplay and your speaking feedback.</small></div>
+        <div class="chat-title"><h2>Notes for class</h2><small class="sub">From typed roleplay and your speaking feedback, since the last note.</small></div>
       </header>
       <div class="flu-body"><div id="note-body" class="flu-card"></div></div>
     </section>
@@ -215,16 +215,13 @@
           <p class="sub" id="aivis-hint">Want more emotional, anime-style voices? Install
             <a href="https://aivis-project.com/" target="_blank" rel="noopener">AivisSpeech</a>, add voices from AivisHub,
             and keep it running — Kaiwa detects it automatically and lists its voices above.</p>
-          <label>Class day
-            <select id="set-class-day">
-              <option value="">No weekly plan</option>
-              <option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option>
-              <option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option>
-              <option value="6">Sunday</option>
-            </select>
-          </label>
-          <p class="sub">With a class day, Home plans each day of the week around it: typed roleplay on the new
-            chapter the first two practice days, the speaking loop every practice day, Friday and Sunday for Anki only.</p>
+          <fieldset class="rest-days"><legend>Rest days (Anki only)</legend>
+            <label><input type="checkbox" value="0"> Mon</label><label><input type="checkbox" value="1"> Tue</label>
+            <label><input type="checkbox" value="2"> Wed</label><label><input type="checkbox" value="3"> Thu</label>
+            <label><input type="checkbox" value="4"> Fri</label><label><input type="checkbox" value="5"> Sat</label>
+            <label><input type="checkbox" value="6"> Sun</label>
+          </fieldset>
+          <p class="sub">Optional. Sessions are planned from what you've done, any day; on a rest day Home just says so.</p>
           <label>Speaking practice
             <select id="set-task">
               <option value="auto">Alternate stories and role-plays every two weeks</option>
@@ -311,6 +308,6 @@
 <script src="/static/extras.js"></script>
 <script src="/static/roleplay.js"></script>
 <script src="/static/reading.js"></script>
-<script src="/static/week.js"></script>
+<script src="/static/plan.js"></script>
 </body>
 </html>

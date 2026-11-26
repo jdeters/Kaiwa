@@ -175,6 +175,13 @@ CREATE TABLE IF NOT EXISTS rw_probes (         -- reading and writing checks, ev
     ended_at REAL,
     data TEXT                      -- JSON: what was shown, answers and results
 );
+CREATE TABLE IF NOT EXISTS sittings (          -- one practice session: what was planned and done (server/planner.py)
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at REAL NOT NULL,
+    length TEXT NOT NULL,          -- short | full | custom (started from a single activity)
+    steps TEXT NOT NULL,           -- JSON: the planned steps [{do, …}]
+    activities TEXT NOT NULL       -- JSON: what was started [{kind, ts}]; kind fluency | roleplay | probe:speaking | probe:reading
+);
 CREATE TABLE IF NOT EXISTS generation_log (    -- every generation attempt's outcome
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -613,6 +620,11 @@ def get_roleplay_message(mid: int) -> dict | None:
     return _rp_message(r) if r else None
 
 
+def roleplay_start_times() -> list:
+    with _conn() as c:
+        return [r[0] for r in c.execute("SELECT started_at FROM roleplay_sessions ORDER BY id")]
+
+
 def roleplay_messages_since(ts: float) -> list:
     """Every roleplay message from `ts` on, oldest first."""
     with _conn() as c:
@@ -640,9 +652,11 @@ def add_roleplay_events(session_id: int, message_id: int | None, rows: list):
                       [(session_id, message_id, i, k, d or "", now) for i, k, d in rows])
 
 
-def last_roleplay_event_id() -> int:
+def activity_key() -> tuple:
+    """Changes whenever practice adds evidence: roleplay events, sessions, feedback."""
     with _conn() as c:
-        return c.execute("SELECT COALESCE(MAX(id), 0) FROM roleplay_events").fetchone()[0]
+        return tuple(c.execute(f"SELECT COALESCE(MAX(id), 0) FROM {t}").fetchone()[0]
+                     for t in ("roleplay_events", "sessions", "feedback"))
 
 
 def roleplay_events(session_id: int | None = None, kinds: tuple = ()) -> list:
@@ -736,3 +750,43 @@ def generation_stats(kind: str) -> dict:
             "mean_drafts": round(sum(r["drafts"] for r in rows) / n, 2) if n else None,
             "partial_rate": rate(lambda r: r["status"] == "partial"),
             "failure_rate": rate(lambda r: r["status"] == "failed")}
+
+
+# ------------------------------------------------------------------ sittings (practice sessions)
+
+def _sitting(r) -> dict:
+    return {**dict(r), "steps": json.loads(r["steps"]), "activities": json.loads(r["activities"])}
+
+
+def create_sitting(length: str, steps: list) -> int:
+    with _conn() as c:
+        return c.execute("INSERT INTO sittings (started_at, length, steps, activities) VALUES (?,?,?,?)",
+                         (time.time(), length, _json(steps), "[]")).lastrowid
+
+
+def sittings(since: float = 0) -> list:
+    """Oldest first."""
+    with _conn() as c:
+        return [_sitting(r) for r in c.execute("SELECT * FROM sittings WHERE started_at>=? ORDER BY id", (since,))]
+
+
+def get_sitting(sid: int) -> dict | None:
+    with _conn() as c:
+        r = c.execute("SELECT * FROM sittings WHERE id=?", (sid,)).fetchone()
+    return _sitting(r) if r else None
+
+
+def log_activity(kind: str, window_s: float) -> int:
+    """Record that an activity started, in the latest session if it began
+    within window_s, else in a new one (length custom). Returns its id."""
+    now = time.time()
+    with _conn() as c:
+        r = c.execute("SELECT * FROM sittings ORDER BY id DESC LIMIT 1").fetchone()
+        if r is None or now - r["started_at"] > window_s:
+            sid = c.execute("INSERT INTO sittings (started_at, length, steps, activities) VALUES (?,?,?,?)",
+                            (now, "custom", "[]", "[]")).lastrowid
+            acts = []
+        else:
+            sid, acts = r["id"], json.loads(r["activities"])
+        c.execute("UPDATE sittings SET activities=? WHERE id=?", (_json(acts + [{"kind": kind, "ts": now}]), sid))
+    return sid

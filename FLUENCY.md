@@ -4,7 +4,7 @@ Kaiwa is for **speaking fluency**: making Japanese you already know come out fas
 
 The design follows the research summary "Speaking fluency app: evidence-based design principles" (the North Star), through the architecture plan [Kaiwa: architecture plan for the North Star](https://claude.ai/artifact/H154ErDaagEhP8rwLdNHCZ). Its core: short, repeated, timed speaking on known material, scored from audio timing, with progress judged only on unseen material.
 
-Reading and writing have their own mode, typed roleplay: see [ROLEPLAY.md](ROLEPLAY.md). How the two fit into a week around class: [WEEK.md](WEEK.md).
+Reading and writing have their own mode, typed roleplay: see [ROLEPLAY.md](ROLEPLAY.md). How sessions combine them: [PLANNER.md](PLANNER.md).
 
 Every threshold and constant lives in [content/fluency.yaml](content/fluency.yaml). Override any of them in `data/fluency.yaml`.
 
@@ -53,16 +53,9 @@ Fluency material has to be known well, not just seen. A word or grammar point is
 
 AnkiConnect doesn't expose FSRS stability, so the card's **current interval** stands in for S (`word_min_interval_days`). This is a faithful proxy here. Verified on 2026-11-01: the Core 2000 deck's desired retention is 0.9, so Anki schedules each interval at the 90%-recall point, which is exactly S under the FSRS definition. The review log's difficulty values show FSRS is in use. If you change desired retention, intervals stop matching S; scale `word_min_interval_days` accordingly. The time since the last review comes from the review log (`getReviewsOfCards`), or from the card's modification time if that action isn't available.
 
-**Textbook grammar.** The weekly routine ("Part 3: Weekly routine") moves a new chapter through three stages: class introduces it, typed roleplay is where you first produce it, slowly and with feedback, and only then does the speaking loop speed it up. So a grammar point is speaking material when:
+**Textbook grammar.** A point is taught when you mark it: a lesson in Settings → Grammar (it records today's date) or a single point turned on there. It reaches speaking material only once it's **speaking-ready**: used right the first time in typed roleplay 3 times, on at least 2 different days, the last one right. Two grammar corrections in its last 3 speaking-session uses send it back. Points taught before `grammar_gate_since` (lesson 12) started speaking-ready. The stages and why: [PLANNER.md](PLANNER.md). Points turned off never count.
 
-| Rule | Default | Why |
-|---|---|---|
-| Its chapter was taught at least one class ago | `grammar_min_days_since_chapter: 7` | Weekly classes; the chapter has had time to settle |
-| It passed the roleplay gate: used correctly in typed roleplay at least 3 times, including the last use | `grammar_gate_uses: 3` | Repeating a form under time pressure can automatize errors (Part 1); feedback between attempts improves accuracy. Part 3 calls 3 a starting guess |
-
-A use is *correct* when it was right the first time: one fixed after a mark, or left wrong, isn't. Uses are read from the patterns the validator detects in your replies (ROLEPLAY.md). The gate covers chapters completed on or after `grammar_gate_since` (2026-11-11, lesson 12); earlier chapters were already in the loop and are grandfathered. Completion dates are stored per lesson in `data/learner.yaml` (`textbooks:`); choosing a lesson in Settings → Grammar records today's date, which is the class-day step. Grammar points turned on by hand count right away; points turned off never count.
-
-Stories and scripted role-plays use this gate's grammar (`learner.story()`): the speaking loop never uses this week's grammar.
+Stories and scripted role-plays use speaking-ready grammar only (`learner.story()`).
 
 **Textbook-only words don't count** (`word_requires_anki_card: true`). A word met in a lesson but with no Anki card has no evidence of being known, and some aren't (ふくろ). They stay in the profile and are listed in the eligibility report (`textbook_only`, 440 of them) for a later feature to add known ones back. With the key off, the lesson rule (`grammar_min_days_since_chapter`) admits them as before.
 

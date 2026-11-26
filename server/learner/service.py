@@ -3,13 +3,14 @@ known, from Anki and the textbook lessons), its fluency-eligible cut, the
 grammar settings, and furigana display tokens."""
 import os
 import threading
-from datetime import date
+from datetime import date, datetime
 
 from .. import db
 from ..fluency import config as fluency_config
 from ..fluency import eligibility
 from ..roleplay import tracking as rp_tracking
 from . import anki, display, grammar, ime, morph, validator
+from . import stages as stages_model
 from . import profile as profile_store
 from .profile import SNAPSHOT_PATH, Profile
 
@@ -18,7 +19,7 @@ NO_PROFILE = "No learner profile yet — with Anki open, run: .venv/bin/python -
 _lock = threading.Lock()
 _cache = {"mtime": None, "profile": None, "concepts": None, "ime": None,
           "eligible_key": None, "eligible": None, "eligible_report": None,
-          "readable_key": None, "readable": None, "story_key": None, "story_src": None, "story": None}
+          "readable_key": None, "readable": None, "writable_key": None, "writable": None, "story_key": None, "story_src": None, "story": None}
 
 
 def profile() -> Profile | None:
@@ -33,46 +34,82 @@ def profile() -> Profile | None:
         return _cache["profile"]
 
 
-def _gated(lcfg: dict, cfg: dict) -> dict:
-    """Grammar under the roleplay gate: {concept: (book, lesson, completed)},
-    the concepts every completed lesson teaching them was completed on or after
-    grammar_gate_since (chapters before it are grandfathered: they were already
-    in the speaking loop). Points turned on by hand are never gated."""
+def _taught(lcfg: dict, cfg: dict) -> dict:
+    """Every taught grammar point: {concept: {"taught_at" (epoch seconds or
+    None), "grandfathered", "book", "lesson"}}. Taught = in a lesson marked
+    studied, or turned on by hand (dated when turned on), and not turned off.
+    Points taught before grammar_gate_since start speaking-ready."""
     since = cfg.get("grammar_gate_since")
-    if not since:
-        return {}
-    since = since if isinstance(since, date) else date.fromisoformat(str(since))
+    since = (since if isinstance(since, date) else date.fromisoformat(str(since))) if since else None
     dates = profile_store.config_lesson_dates(lcfg)
-    on = set(lcfg.get("grammar_on") or ())
+    on, off = set(lcfg.get("grammar_on") or ()), set(lcfg.get("grammar_off") or ())
+    on_dates = db.get_setting("grammar_on_dates", {}) or {}
+    where = grammar.taught_in(dates)
+    known = grammar.known_concepts(profile_store.config_textbooks(lcfg), on, off)
     out = {}
-    for cid, where in grammar.taught_in(dates).items():
-        done = [(b, n, dates[b][n]) for b, n in where if dates.get(b, {}).get(n)]
-        if done and cid not in on and all(d >= since for _, _, d in done):
-            out[cid] = min(done, key=lambda x: x[2])
+    for cid in known:
+        done = sorted((dates[b][n], b, n) for b, n in where.get(cid, ()) if dates.get(b, {}).get(n))
+        d = date.fromisoformat(on_dates[cid]) if cid in on and cid in on_dates else (done[0][0] if done else None)
+        book, lesson = (done[0][1], done[0][2]) if done else (None, None)
+        out[cid] = {"taught_at": datetime.combine(d, datetime.min.time()).timestamp() if d else None,
+                    "grandfathered": d is None or since is None or d < since, "book": book, "lesson": lesson}
     return out
 
 
-def grammar_gate() -> dict:
-    """The roleplay gate on new chapters' grammar (Part 3). {"gated": {concept:
-    {book, lesson, completed}}, "status": {concept: {correct, uses, last_ok,
-    passed}}, "uses": n}. Only gated concepts that haven't passed are kept out
-    of the speaking loop."""
+def _fluency_uses(writing: Profile) -> list:
+    """[{concept, ts, corrected}]: each grammar point a practised fluency
+    session's story (or role-play answers) used, and whether a grammar
+    feedback target on that line was about it (the point was in the model line
+    and not in what you said). Meaning and word targets aren't grammar
+    corrections, and targets you marked as not a real mistake don't count."""
+    out = []
+    for s in db.sessions("daily", 10_000):
+        lines = (s["plan"].get("passage") or {}).get("lines") or []
+        ds = db.deliveries(s["id"])
+        if not lines or not ds:
+            continue
+        key = "answer" if s["plan"].get("task") == "roleplay" else "japanese"
+        spans = lambda text: {g for _, _, g in rp_tracking.grammar_spans(text or "", writing)}
+        used = set().union(*(spans(l.get(key)) for l in lines))
+        corrected = set()
+        fb = db.get_feedback(ds[0]["id"])
+        for t in (fb or {}).get("result", {}).get("targets", ()):
+            if (t.get("category") == "grammar" and t.get("verdict") is not False
+                    and 0 <= t.get("line", -1) < len(lines)):
+                corrected |= spans(lines[t["line"]].get(key)) - spans(t.get("said"))
+        out += [{"concept": c, "ts": s["started_at"], "corrected": c in corrected} for c in sorted(used)]
+    return out
+
+
+def grammar_stages() -> dict:
+    """Each taught grammar point's stage (server/learner/stages.py), with its
+    label and where it was taught: {concept: {stage, correct, days, uses,
+    last_ok, since, taught_at, grandfathered, book, lesson, label}}."""
     cfg, lcfg = fluency_config.load(), profile_store.load_config()
-    gated = _gated(lcfg, cfg)
-    status = rp_tracking.grammar_gate(db.roleplay_events(kinds=("use", "error")), gated, cfg["grammar_gate_uses"])
-    return {"gated": {c: {"book": b, "lesson": n, "completed": d.isoformat()} for c, (b, n, d) in gated.items()},
-            "status": status, "uses": cfg["grammar_gate_uses"]}
+    key = ("stages", _cache["mtime"], repr(lcfg), date.today(), db.activity_key(),
+           repr(db.get_setting("grammar_on_dates", {})), repr(sorted(cfg.items(), key=lambda kv: kv[0])))
+    with _lock:
+        if _cache.get("stages_key") == key:
+            return _cache["stages"]
+    points = _taught(lcfg, cfg)
+    w = writable()
+    fl = _fluency_uses(w) if w is not None else []
+    st = stages_model.stages(points, db.roleplay_events(kinds=("use", "error")), fl, cfg)
+    concepts = _cache.get("concepts") or grammar.load_concepts()
+    out = {c: {**st[c], **points[c], "label": (concepts.get(c) or {}).get("name", c)} for c in st}
+    with _lock:
+        _cache.update(stages_key=key, stages=out)
+    return out
 
 
-def _cut(p: Profile, cfg: dict, which: str, gate: bool = False) -> tuple:
+def _cut(p: Profile, cfg: dict, which: str, stages: tuple = ()) -> tuple:
     """The profile cut by the entry gate with `cfg`'s thresholds, cached per
-    snapshot, lesson choices, day and (with gate) the roleplay log. With gate,
-    new chapters' grammar that hasn't passed the roleplay gate is left out.
-    Returns (Profile, report)."""
+    snapshot, lesson choices, day and the practice record. With stages, only
+    grammar at those stages (or not tracked) is kept. Returns (Profile, report)."""
     lcfg = profile_store.load_config()
     key = (_cache["mtime"], repr(lcfg.get("textbooks")), repr(lcfg.get("grammar_on")),
            repr(lcfg.get("grammar_off")), date.today(), repr(sorted(cfg.items(), key=lambda kv: kv[0])),
-           gate and db.last_roleplay_event_id())
+           stages and (db.activity_key(), repr(db.get_setting("grammar_on_dates", {}))))
     with _lock:
         cached = _cache[f"{which}_key"] == key
     if not cached:
@@ -80,11 +117,11 @@ def _cut(p: Profile, cfg: dict, which: str, gate: bool = False) -> tuple:
             p.snapshot, cfg, profile_store.config_lesson_dates(lcfg),
             lambda lessons: grammar.known_concepts(lessons, lcfg.get("grammar_on") or (),
                                                    lcfg.get("grammar_off") or ()))
-        if gate:
-            g = grammar_gate()
-            held = sorted(c for c in snap["grammar"] if c in g["gated"] and not g["status"][c]["passed"])
+        if stages:
+            st = grammar_stages()
+            held = sorted(c for c in snap["grammar"] if c in st and st[c]["stage"] not in stages)
             snap = {**snap, "grammar": [c for c in snap["grammar"] if c not in held]}
-            report = {**report, "grammar": len(snap["grammar"]), "gate_withheld": held}
+            report = {**report, "grammar": len(snap["grammar"]), "stage_withheld": held}
         with _lock:
             _cache.update({f"{which}_key": key, which: Profile(snap), f"{which}_report": report})
     with _lock:
@@ -103,28 +140,41 @@ def eligible() -> Profile | None:
     if not p.snapshot.get("evidence"):
         _cache["eligible_report"] = {"stale": True}
         return p
-    return _cut(p, fluency_config.load(), "eligible", gate=True)[0]
+    return _cut(p, fluency_config.load(), "eligible", (stages_model.READY,))[0]
+
+
+def _reading_cfg() -> dict:
+    """The reading set's word thresholds: any card graduated to review, without
+    the fluency gate's stability and recall-now thresholds (`roleplay_word_*`)."""
+    cfg = fluency_config.load()
+    return {**cfg, "word_min_interval_days": cfg["roleplay_word_min_interval_days"],
+            "word_min_stability_days": cfg["roleplay_word_min_interval_days"],
+            "word_min_retrievability": cfg["roleplay_word_min_retrievability"]}
+
+
+def writable() -> Profile | None:
+    """What the learner may write in typed roleplay: the reading set's words
+    and every taught grammar point, including ones only just taught. Scene
+    targets come from here, and your replies are credited against it."""
+    p = profile()
+    if p is None or not p.snapshot.get("evidence"):
+        return p
+    return _cut(p, _reading_cfg(), "writable")[0]
 
 
 def readable() -> Profile | None:
-    """The known set for typed roleplay (reading and writing): words whose Anki
-    card has graduated to review, without the fluency gate's stability and
-    recall-now thresholds (`roleplay_word_*` in content/fluency.yaml). Reading
-    needs recognition, not the instant retrieval speaking does, so this is
-    wider than eligible(). Grammar counts once its chapter is completed
-    (`roleplay_grammar_min_days`, 0): roleplay is where a new chapter is first
-    produced (Part 3), before the gate lets it into the speaking loop."""
+    """The known set for reading in typed roleplay (the partner's lines,
+    stories in the reading tool): words whose Anki card has graduated to
+    review, wider than eligible() (reading needs recognition, not instant
+    retrieval), and grammar you've used right at least once (practicing or
+    speaking-ready). A point only just taught is a writing target, not yet
+    reading (Part 3: Session planner)."""
     p = profile()
     if p is None:
         return None
     if not p.snapshot.get("evidence"):
         return p
-    cfg = fluency_config.load()
-    cfg = {**cfg, "word_min_interval_days": cfg["roleplay_word_min_interval_days"],
-           "word_min_stability_days": cfg["roleplay_word_min_interval_days"],
-           "word_min_retrievability": cfg["roleplay_word_min_retrievability"],
-           "grammar_min_days_since_chapter": cfg["roleplay_grammar_min_days"]}
-    return _cut(p, cfg, "readable")[0]
+    return _cut(p, _reading_cfg(), "readable", (stages_model.PRACTICING, stages_model.READY))[0]
 
 
 def story() -> Profile | None:
@@ -220,6 +270,10 @@ def set_grammar(textbooks: dict, on: list, off: list) -> dict:
     textbooks = {book: sorted({int(n) for n in lessons}) for book, lessons in textbooks.items() if lessons}
     cfg = profile_store.load_config()
     lessons_changed = profile_store.config_textbooks(cfg) != textbooks
+    before = set(cfg.get("grammar_on") or ())
+    dates = {c: d for c, d in (db.get_setting("grammar_on_dates", {}) or {}).items() if c in set(on)}
+    dates.update({c: date.today().isoformat() for c in set(on) - before})
+    db.set_settings({"grammar_on_dates": dates})       # a point turned on by hand is taught today
     profile_store.save_config_grammar(textbooks, on, off)
     words_updated = False
     if lessons_changed:
