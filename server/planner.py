@@ -97,12 +97,22 @@ def _activity_times() -> list:
                   + db.roleplay_start_times() + [p["started_at"] for p in db.probes()])
 
 
+def _open(sitting: dict | None) -> bool:
+    """A planned session with steps still to do (not ended early)."""
+    if not sitting or not sitting["steps"] or any(a["kind"] == "ended" for a in sitting["activities"]):
+        return False
+    return any(_status(st, sitting) != "done" and not st.get("optional") for st in sitting["steps"])
+
+
 def gap_days(sits: list, cfg: dict, now: float) -> int | None:
-    """Whole days between this session and the practice before it."""
+    """Whole days between this session (the one under way, or the next one)
+    and the practice before it. A session just finished is that practice."""
     cur = _current(sits, cfg, now)
+    if not _open(cur):
+        cur = None
     start = cur["started_at"] if cur else now
-    before = [t for t in _activity_times() + [s["started_at"] for s in sits] if t < start - 60
-              and not (cur and t >= cur["started_at"])]
+    before = [t for t in _activity_times() + [s["started_at"] for s in sits]
+              if t < start - (60 if cur else 0) and not (cur and t >= cur["started_at"])]
     return int((start - max(before)) // DAY) if before else None
 
 
@@ -186,9 +196,17 @@ def _anki_load(cfg: dict) -> dict:
 STEP_KIND = {"fluency": "fluency", "roleplay": "roleplay"}
 
 
-def _done(step: dict, sitting: dict) -> bool:
-    kind = f"probe:{step['kind']}" if step["do"] == "probe" else STEP_KIND[step["do"]]
-    return any(a["kind"] == kind for a in sitting["activities"])
+def _kind(step: dict) -> str:
+    return f"probe:{step['kind']}" if step["do"] == "probe" else STEP_KIND[step["do"]]
+
+
+def _status(step: dict, sitting: dict) -> str:
+    """done (finished) | started | todo. A step's activity counts once it's
+    finished: a speaking session summarized, a scene ended, a check submitted."""
+    acts = [a for a in sitting["activities"] if a["kind"] == _kind(step)]
+    if any(a.get("done", True) for a in acts):
+        return "done"
+    return "started" if acts else "todo"
 
 
 def view(now: float | None = None) -> dict:
@@ -198,9 +216,12 @@ def view(now: float | None = None) -> dict:
     s = state(now)
     cur = s["current"]
     if cur and cur["steps"]:
-        steps = [{**st, "done": _done(st, cur)} for st in cur["steps"]]
-        cur = {"id": cur["id"], "length": cur["length"], "steps": steps,
-               "finished": all(st["done"] or st.get("optional") for st in steps)}
+        steps = [{**st, "status": _status(st, cur)} for st in cur["steps"]]
+        for st in steps:
+            st["done"] = st["status"] == "done"
+        ended = any(a["kind"] == "ended" for a in cur["activities"])
+        cur = {"id": cur["id"], "length": cur["length"], "steps": steps, "ended": ended,
+               "finished": ended or all(st["done"] or st.get("optional") for st in steps)}
     else:
         cur = None
     e = learner.eligible()
@@ -227,6 +248,20 @@ def start(length: str) -> dict:
         raise ValueError("length must be short or full")
     p = plan(state(), length, config.load())
     db.create_sitting(length, p["steps"])
+    return view()
+
+
+def end(sitting_id: int) -> dict:
+    """End the session in progress early."""
+    db.end_sitting(sitting_id)
+    return view()
+
+
+def finish(kind: str) -> dict:
+    """An activity the browser runs to its end itself (the reading and writing check)."""
+    if kind not in ("probe:reading",):
+        raise ValueError(f"unknown activity {kind!r}")
+    db.finish_activity(kind)
     return view()
 
 

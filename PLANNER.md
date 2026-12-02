@@ -34,7 +34,9 @@ On Home, pick **Short** (about 12 minutes) or **Full** (about 25). Each shows wh
 | A check is due | Check, then a speaking session if time allows | Check, then roleplay |
 | Roleplay leads (stale backlog, a long break, none this week) | Roleplay | Roleplay, then a speaking session |
 
-**A session** is everything started within 2 hours (`sitting_window_min`) of its start, whether you began it here or from a card on Home (the cards stay, for doing one thing on its own). The session card shows the steps with ticks as you go, and the next one to start.
+**The session guide.** Picking Short or Full opens a guide: every step, with the one you're on, what it is and about how long it takes, and a Start button. Each activity's end screen offers **Continue the session**, which brings you back to the guide with that step ticked. A step counts as done when its activity is finished (a speaking session summarized, a scene ended, a check submitted), not when it starts. *End the session here* stops early; the steps left come back in the next plan. Home shows a session under way with a Continue button.
+
+**Extra practice.** Everything else on Home (speaking, typed roleplay, reading a story, shadowing, pitch accent) is listed under *Extra practice*: on its own, outside a session. It still counts: a session is everything started within 2 hours (`sitting_window_min`) of its start, and the planner reads all of it.
 
 ## Rolling targets, not a streak
 

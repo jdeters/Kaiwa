@@ -93,20 +93,25 @@ def partner_turn(sid: int):                   # sync: Claude writes, the validat
     profile, concepts = learner.readable(), learner._cache["concepts"]
     client, model = _llm()
     name = db.get_profile().get("name") or ""
+    cfg = config.load()
+    replies = sum(1 for m in msgs if m["role"] == "learner")
     draft = content.claude_json(client, model, partner.system_prompt(profile, concepts), partner.REPLY_SCHEMA,
-                                extra_system=partner.scene_prompt(session["scene"], session["targets"], name))
+                                extra_system=partner.scene_prompt(session["scene"], session["targets"], name,
+                                                                  wrap_up=replies >= cfg["roleplay_max_replies"] - 1))
     avoid = partner.unsaid_targets(session["targets"], [m["text"] for m in msgs if m["role"] == "learner"], profile)
     try:
         editor = content.claude_json(client, model, partner.EDITOR_SYSTEM, partner.EDITOR_SCHEMA)
         t = partner.turn(draft, profile, concepts, partner.history(msgs), avoid,
-                         config.load()["roleplay_partner_drafts"], editor=editor, scene=session["scene"])
+                         cfg["roleplay_partner_drafts"], editor=editor, scene=session["scene"])
     except Exception as e:
         return _err(f"The partner couldn't reply: {e}", 502)
+    replies = sum(1 for m in msgs if m["role"] == "learner")
+    over = t.get("scene_over", False) or replies >= cfg["roleplay_max_replies"]
     mid = db.add_roleplay_message(sid, "partner", t["japanese"], t["reading"], t["english"],
                                   {"model": model, "drafts": t["drafts"], "rejected": t["rejected"],
-                                   "salvaged": t["salvaged"]})
+                                   "salvaged": t["salvaged"], "scene_over": over})
     db.add_roleplay_events(sid, mid, [(w, "exposure", "") for w in tracking.words_in(t["japanese"], profile)])
-    return _partner_view(db.get_roleplay_message(mid))
+    return {**_partner_view(db.get_roleplay_message(mid)), "scene_over": over}
 
 
 def _check(text: str, msgs: list, scene: dict) -> dict | None:
@@ -261,6 +266,7 @@ def end(sid: int):
     if not db.get_roleplay(sid):
         return _err(f"no roleplay {sid}", 404)
     db.end_roleplay(sid)
+    db.finish_activity("roleplay")
     mine = [m for m in db.roleplay_messages(sid) if m["role"] == "learner"]
     marked = [m for m in mine if m["meta"]["attempts"][0].get("errors")]
     return {"replies": len(mine),

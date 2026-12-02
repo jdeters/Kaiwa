@@ -11,7 +11,7 @@ const rd = { story: null, probe: null, clock: null, deadline: 0, cands: [] };
 $("#card-story").addEventListener("click", rdStory);
 $("#card-rwcheck").addEventListener("click", rdCheck);
 $("#st-back").addEventListener("click", () => show("home"));
-$("#rw-back").addEventListener("click", () => { if (rdBusyCheck()) return; rdStopClock(); show("home"); });
+$("#rw-back").addEventListener("click", () => { if (rdBusyCheck()) return; rdStopClock(); show(planReturn()); });
 $("#st-furigana").addEventListener("change", e => {
   $("#st-body").classList.toggle("rp-all-furigana", e.target.checked);
   api.post("/api/settings", { roleplay_furigana_all: e.target.checked });
@@ -99,7 +99,11 @@ function rdNext() {
   rd.probe = null;
   $("#rw-sub").textContent = "";
   $("#rw-body").innerHTML = `<p>${icon("check")} Check done. Your results are on the Progress page.</p>
-    <div class="rd-actions"><button class="btn small" id="rw-prog">Progress</button></div>`;
+    <div class="rd-actions"><button class="btn primary" id="rw-next-step">${planActive()
+      ? `${icon("send-horizontal")} Continue the session` : "Home"}</button>
+      <button class="btn small" id="rw-prog">Progress</button></div>`;
+  api.post("/api/plan/finish", { kind: "probe:reading" }).then(v => { if (v && !v.error) planState = v; }).catch(() => {});
+  $("#rw-next-step").addEventListener("click", () => show(planReturn()));
   $("#rw-prog").addEventListener("click", () => show("progress"));
 }
 

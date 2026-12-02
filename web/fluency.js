@@ -33,7 +33,7 @@ function renderTokens(tokens) {
 
 $("#card-fluency").addEventListener("click", () => fluStart("daily"));
 $("#card-probe").addEventListener("click", () => fluStart("probe"));
-$("#flu-back").addEventListener("click", () => show("home"));
+$("#flu-back").addEventListener("click", () => show(planReturn()));
 $("#flu-skip").addEventListener("click", () => fluAct("skip"));
 $("#flu-abort").addEventListener("click", () => { if (confirm("End this session now?")) fluAct("abort"); });
 $("#flu-furigana").addEventListener("change", e => $("#flu-body").classList.toggle("no-furigana", !e.target.checked));
@@ -479,9 +479,14 @@ function fluSummary(v) {
       `</table><p class="sub">Practice gains within one session, not progress: progress is measured on stories you haven't practised.
         Fewer mid-clause pauses and a higher articulation rate are better.</p>` : ""}
     ${fd && fd.after !== fd.before ? `<p class="sub">Next time the first telling gets ${Math.round(fd.after)} seconds (was ${Math.round(fd.before)}).</p>` : ""}
-    <div class="flu-controls"><button class="btn" id="flu-home">Home</button></div></div>`;
-  $("#flu-home").addEventListener("click", () => { flu.sid = null; show("home"); });
+    <div class="flu-controls">${fluNextButton()}</div></div>`;
+  $("#flu-home").addEventListener("click", () => { flu.sid = null; show(planReturn()); });
 }
+
+/* after a session's part: back to the guide (in a session) or Home */
+const fluNextButton = () => planActive()
+  ? `<button class="btn primary" id="flu-home">${icon("send-horizontal")} Continue the session</button>`
+  : `<button class="btn primary" id="flu-home">Home</button>`;
 
 /* a progress check: its one telling is a point on the progress chart */
 function fluCheckSummary(v) {
@@ -492,9 +497,9 @@ function fluCheckSummary(v) {
     ${d ? `<p>Mid-clause pauses: <b>${f(d.mid_clause_pauses_per_min, 1)}</b> per minute ·
       Articulation rate: <b>${f(d.articulation_rate, 2)}</b> morae/s</p>
       <p class="sub">This is a point on your progress chart. The next check is in 14 days.</p>` : ""}
-    <div class="flu-controls"><button class="btn" id="flu-home">Home</button>
-      <button class="btn primary" id="flu-progress">See progress</button></div></div>`;
-  $("#flu-home").addEventListener("click", () => { flu.sid = null; show("home"); });
+    <div class="flu-controls">${fluNextButton()}
+      <button class="btn" id="flu-progress">See progress</button></div></div>`;
+  $("#flu-home").addEventListener("click", () => { flu.sid = null; show(planReturn()); });
   $("#flu-progress").addEventListener("click", () => { flu.sid = null; show("progress"); });
 }
 

@@ -8,7 +8,7 @@ const rp = { sid: null, busy: false, repair: null, hinted: false, kana: true, au
 const RP_JA = /[぀-ヿ㐀-鿿]/;
 
 $("#card-roleplay").addEventListener("click", rpStart);
-$("#rp-back").addEventListener("click", () => show("home"));
+$("#rp-back").addEventListener("click", () => show(planReturn()));
 /* furigana: on everything by default; off, it's hidden on words you know
    (try the reading, then tap to check) */
 $("#rp-furigana").addEventListener("change", e => {
@@ -111,6 +111,7 @@ async function rpPartner() {
   rpScroll();
   rp.lastSpeak = m.speak;
   if ($("#rp-autoplay").checked) rpSay(m.speak, 1.0);
+  if (m.scene_over) return rpEnd();          // the partner closed the scene: say so, and offer what's next
   rpComposer(true);
 }
 
@@ -301,18 +302,24 @@ $("#hint-btn").addEventListener("click", async () => {
 });
 
 async function rpEnd() {
-  if (!rp.sid || rp.ended) return show("home");
+  if (!rp.sid || rp.ended) return show(planReturn());
   rp.ended = true;
   rpComposer(false);
   const r = await api.post(`/api/roleplay/sessions/${rp.sid}/end`).catch(() => ({}));
   const div = document.createElement("div");
   div.className = "scene-card";
-  div.innerHTML = `<div class="scene-head">${icon("clipboard-list")} Scene over</div>` +
+  div.innerHTML = `<div class="scene-head">${icon("check")} Scene complete</div>` +
     `<p>${r.replies || 0} replies written · ${r.clean_first_time || 0} with nothing to fix · ` +
     `${r.fixed_on_retry || 0} of ${r.marked || 0} marked ones fixed by you · ${r.hints || 0} with a hint · ` +
     `${r.looked_up || 0} words looked up</p>` +
-    `<div class="rp-repair-btns"><button class="btn small primary">New scene</button></div>`;
-  $("button", div).addEventListener("click", rpStart);
+    `<div class="rp-repair-btns">` + (planActive()
+      ? `<button class="btn small primary" data-go="session">${icon("send-horizontal")} Continue the session</button>`
+      : `<button class="btn small primary" data-go="home">Home</button>`) +
+    `<button class="btn small" data-go="new">Another scene (extra practice)</button></div>`;
+  $$("button", div).forEach(b => b.addEventListener("click", () => {
+    if (b.dataset.go === "new") rpStart();
+    else show(planReturn());
+  }));
   $("#messages").appendChild(div);
   rpScroll();
 }

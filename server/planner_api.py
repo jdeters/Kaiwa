@@ -21,6 +21,21 @@ def start(body: dict = Body(...)):
         return JSONResponse({"error": str(e)}, status_code=400)
 
 
+@router.post("/end")
+def end(body: dict = Body(...)):
+    """{id}: end the session in progress early."""
+    return planner.end(int(body["id"]))
+
+
+@router.post("/finish")
+def finish(body: dict = Body(...)):
+    """{kind}: an activity finished in the browser (the reading and writing check)."""
+    try:
+        return planner.finish(body.get("kind"))
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
 @router.get("/note")
 def note():
     return planner.note()

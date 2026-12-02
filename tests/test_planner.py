@@ -116,6 +116,12 @@ def temp_db(tmp_path, monkeypatch):
     db.init()
 
 
+def test_an_activity_logged_before_done_flags_counts_as_done():
+    sit = {"activities": [{"kind": "fluency", "ts": 1}]}
+    assert planner._status({"do": "fluency"}, sit) == "done"
+    assert planner._status({"do": "probe", "kind": "reading"}, sit) == "todo"
+
+
 def test_activities_within_the_window_are_one_session(temp_db):
     a = db.log_activity("fluency", 7200)
     b = db.log_activity("roleplay", 7200)
@@ -189,7 +195,11 @@ def test_the_planner_on_a_record(temp_db, monkeypatch):
     v = planner.start("full")
     assert [x["do"] for x in v["current"]["steps"]] == ["roleplay", "fluency"] and not v["current"]["finished"]
     db.log_activity("roleplay", 7200)
-    assert [x["done"] for x in planner.view()["current"]["steps"]] == [True, False]
+    assert [x["status"] for x in planner.view()["current"]["steps"]] == ["started", "todo"]   # started isn't done
+    db.finish_activity("roleplay")
+    assert [x["status"] for x in planner.view()["current"]["steps"]] == ["done", "todo"]
+    v = planner.end(v["current"]["id"])
+    assert v["current"]["finished"] and v["current"]["ended"]                                    # ended early
     assert planner.roleplay_focus()[0] in {c for c in s["stale_ids"]}
 
 
@@ -250,3 +260,15 @@ def test_the_teacher_check_and_when_corrections_become_suggestions(temp_db, monk
     assert planner.top_errors(planner._corrections(0), [])[0]["count"] == 3            # the teacher said it was fine
     with pytest.raises(ValueError):
         planner.teacher_verdict(mids[0], 0, 0, "maybe")
+
+
+def test_after_a_finished_session_the_break_is_over(temp_db, monkeypatch):
+    monkeypatch.setattr(planner, "_activity_times", lambda: [time_ago(12.5)])
+    sid = db.create_sitting("short", [{"do": "fluency"}])
+    db.log_activity("fluency", 7200)
+    sits = db.sittings()
+    import time as _t
+    assert planner.gap_days(sits, CFG, _t.time()) == 12          # under way: the break before it
+    db.finish_activity("fluency")
+    assert planner.gap_days(db.sittings(), CFG, _t.time()) == 0   # done: that was your latest practice
+    assert sid

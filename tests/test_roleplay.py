@@ -566,3 +566,23 @@ def test_a_failed_check_is_tried_once_more(flow, monkeypatch):
     monkeypatch.setattr(writing, "check", flaky)
     r = _ok(api.write(sid, {"text": "映画を見ました。"}))
     assert len(calls) == 2 and not r.get("unchecked")
+
+
+def test_the_partner_closes_the_scene_and_a_long_scene_is_capped(flow, monkeypatch):
+    script, seen = flow
+    script["scene"] += [SCENE]
+    sid = api.start()["session_id"]
+    script["reply"] += [REPLY("昨日、何をしましたか。")]
+    assert api.partner_turn(sid)["scene_over"] is False
+    script["check"] += [CLEAN]
+    api.write(sid, {"text": "映画を見ました。"})
+    script["reply"] += [{**REPLY("そうですか。さようなら。"), "scene_over": True}]
+    assert api.partner_turn(sid)["scene_over"] is True                     # the partner said goodbye
+    real = fluency_config.load
+    monkeypatch.setattr(api.config, "load", lambda: {**real(), "roleplay_max_replies": 2})
+    script["check"] += [CLEAN]
+    api.write(sid, {"text": "本を読みました。"})
+    script["reply"] += [REPLY("そうですか。")]
+    assert api.partner_turn(sid)["scene_over"] is True                     # two replies: time is up
+    replies = [extra for name, _, extra in seen if name == "reply"]
+    assert "TIME IS UP" in replies[-1] and "TIME IS UP" not in replies[0]  # the last one was told to wrap up

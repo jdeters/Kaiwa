@@ -28,6 +28,7 @@ function show(view) {
   else if (cal.audio) { cal.audio.pause(); cal.audio = null; }
   if (view === "settings") loadSettings();
   if (view === "note" && typeof planNote === "function") planNote();
+  if (view === "session" && typeof planGuide === "function") planGuide();
 }
 $$(".nav-btn").forEach(b => b.addEventListener("click", () => show(b.dataset.view)));
 

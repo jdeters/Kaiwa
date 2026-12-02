@@ -409,6 +409,7 @@ def _finalize(sid: int):
         db.set_settings({"first_delivery_s": after})
         summary["first_delivery_s"] = {"before": before, "after": after}
     db.update_session(sid, summary=summary, ended=True)
+    db.finish_activity("fluency" if row["kind"] == "daily" else "probe:speaking")
     for path in [_tmp_audio(sid)] + [_tmp_turn(sid, k) for k in range(content.ROLEPLAY_TURNS[1])]:
         if os.path.exists(path):                # the session's audio goes with it
             os.remove(path)

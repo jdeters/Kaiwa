@@ -19,8 +19,8 @@ from ..learner.profile import Profile
 REPLY_SCHEMA = {
     "type": "object",
     "properties": {"japanese": {"type": "string"}, "reading": {"type": "string"},
-                   "english": {"type": "string"}},
-    "required": ["japanese", "reading", "english"],
+                   "english": {"type": "string"}, "scene_over": {"type": "boolean"}},
+    "required": ["japanese", "reading", "english", "scene_over"],
     "additionalProperties": False,
 }
 
@@ -236,7 +236,7 @@ def step_problems(steps, profile: Profile, concepts: dict, word_targets: set, wr
     return out
 
 
-def scene_prompt(scene: dict, targets: list, name: str = "") -> str:
+def scene_prompt(scene: dict, targets: list, name: str = "", wrap_up: bool = False) -> str:
     """The second system block: this scene, and the targets to make room for."""
     lines = [f"SCENE: {scene.get('title', '')}", f"Setting: {scene.get('setting', '')}",
              f"Your role: {scene.get('ai_role', '')}", f"The learner's role: {scene.get('user_role', '')}",
@@ -252,6 +252,11 @@ def scene_prompt(scene: dict, targets: list, name: str = "") -> str:
                      "never ask again what they've already answered. After the last step, wrap the scene up "
                      "in a line or two and say goodbye as fits the scene.")
         lines += [f"{k}. {st['do']} — open with: {st['partner']}" for k, st in enumerate(scene["steps"], 1)]
+    lines.append('"scene_over": true only in the line where you close the scene (the goal is reached and you say '
+                 'goodbye); false in every other line.')
+    if wrap_up:
+        lines.append("TIME IS UP: in this line, react briefly, close the scene politely and say goodbye; "
+                     "scene_over true.")
     if targets:
         lines.append("PRACTICE TARGETS, things the learner knows and should get to write. Create natural "
                      "chances for them, one at a time: a question whose natural answer uses one. Never "
@@ -368,7 +373,7 @@ def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set
                  {"role": "user", "content": _repair(drafts)}] if drafts else []
         d = draft(conversation + extra)
         d = {"japanese": (d.get("japanese") or "").strip(), "reading": d.get("reading") or "",
-             "english": d.get("english") or ""}
+             "english": d.get("english") or "", "scene_over": bool(d.get("scene_over"))}
         r = validator.validate(d["japanese"], profile, concepts)
         d["violations"] = [str(v) for v in r.violations] + _target_violations(d["japanese"], profile, avoid)
         if not d["japanese"]:
@@ -385,7 +390,7 @@ def turn(draft, profile: Profile, concepts: dict, conversation: list, avoid: set
     best = (ok or only_targets or [None])[0]
     if best:
         return {"japanese": best["japanese"], "reading": best["reading"], "english": best["english"],
-                "drafts": len(drafts), "rejected": rejected, "salvaged": False}
+                "drafts": len(drafts), "rejected": rejected, "salvaged": False, "scene_over": best["scene_over"]}
     flagged = {v.split("「", 1)[1].split("」", 1)[0] for d in drafts for v in d["violations"]
                if v.startswith("[editor]")}
     text = salvage(sorted(drafts, key=lambda d: len(d["violations"])), profile, concepts, avoid, flagged,

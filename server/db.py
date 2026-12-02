@@ -788,5 +788,29 @@ def log_activity(kind: str, window_s: float) -> int:
             acts = []
         else:
             sid, acts = r["id"], json.loads(r["activities"])
-        c.execute("UPDATE sittings SET activities=? WHERE id=?", (_json(acts + [{"kind": kind, "ts": now}]), sid))
+        c.execute("UPDATE sittings SET activities=? WHERE id=?",
+                  (_json(acts + [{"kind": kind, "ts": now, "done": False}]), sid))
     return sid
+
+
+def finish_activity(kind: str) -> bool:
+    """Mark the latest unfinished activity of this kind finished (in the last
+    few sessions). False if there was none."""
+    with _conn() as c:
+        for r in c.execute("SELECT * FROM sittings ORDER BY id DESC LIMIT 5").fetchall():
+            acts = json.loads(r["activities"])
+            for a in reversed(acts):
+                if a["kind"] == kind and not a.get("done", True):
+                    a.update(done=True, done_ts=time.time())
+                    c.execute("UPDATE sittings SET activities=? WHERE id=?", (_json(acts), r["id"]))
+                    return True
+    return False
+
+
+def end_sitting(sid: int):
+    """End a session early: the steps left are skipped."""
+    with _conn() as c:
+        r = c.execute("SELECT activities FROM sittings WHERE id=?", (sid,)).fetchone()
+        if r:
+            acts = json.loads(r["activities"]) + [{"kind": "ended", "ts": time.time(), "done": True}]
+            c.execute("UPDATE sittings SET activities=? WHERE id=?", (_json(acts), sid))

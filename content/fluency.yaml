@@ -141,6 +141,7 @@ calibration_clips_max: 20       # recordings kept for hand-checking; the rest ar
 # leeches still exclude a word; textbook-only words still need a card.
 roleplay_word_min_interval_days: 1
 roleplay_word_min_retrievability: 0.0
+roleplay_max_replies: 10       # a scene closes after this many of your replies (the partner wraps it up)
 roleplay_partner_drafts: 3      # drafts per partner turn before the valid sentences are salvaged
 roleplay_pool_grammar: 2        # a scene chooses 2–3 targets from this many grammar points…
 roleplay_pool_words: 8          # …and this many words (due, looked up, got wrong), the ones that fit one situation

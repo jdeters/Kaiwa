@@ -16,6 +16,7 @@ Settings live in [content/fluency.yaml](content/fluency.yaml) under *Typed rolep
 4. **You write your reply.** Typing aids are back: romaji → kana (あ/A), and kana → kanji suggestions limited to kanji you've learned (Tab takes the first). Picking the right kanji is recognition practice.
 5. **Your reply is checked: marks first, answers after your retry** (below).
 6. The partner replies to your final version.
+7. **The scene ends** when the partner closes it (the goal reached, a goodbye: its reply marks `scene_over`), or after `roleplay_max_replies` (10) of your replies, when the partner is told to wrap up. A *Scene complete* card then shows your tally and what's next: back to the session guide, or another scene as extra practice. *End* still stops a scene at any time.
 
 **End** shows a tally: replies written, how many had nothing to fix, how many marked ones you fixed yourself, how many used a hint, and how many words you looked up.
 
