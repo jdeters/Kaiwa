@@ -157,8 +157,31 @@ said with this vocabulary, change the goal, not the words.
 - targets: the ids you chose, exactly as listed"""
 
 
+def plan_request(scene: dict) -> str:
+    """The native editor's view of a scene's whole plan, before it's used."""
+    lines = [f"Partner: {st.get('partner', '')}\nLearner (example): {st.get('learner', '')}" for st in scene["steps"]]
+    return (f"Scene: {scene.get('title', '')}. {scene.get('setting', '')} The partner is {scene.get('ai_role', '')}; "
+            f"the learner is {scene.get('user_role', '')}.\nThis is the planned conversation. Check only the "
+            "PARTNER's sentences: flag any a native speaker would object to (unnatural for the role, doesn't fit "
+            "the scene or what came before). The learner's lines are rough examples: ignore them.\n"
+            + "\n".join(lines))
+
+
+def plan_flags(editor, scene: dict) -> list:
+    """The partner sentences in a scene's plan a native editor objects to; []
+    without an editor, or if the check fails (a safeguard, not a blocker)."""
+    if editor is None or not scene.get("steps"):
+        return []
+    try:
+        out = editor([{"role": "user", "content": plan_request(scene)}])
+    except Exception:
+        return []
+    return [f"[editor] 「{b['sentence']}」: {b.get('why', '')}" for b in out.get("bad") or [] if b.get("sentence")]
+
+
 def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: list = (),
-                 rng: random.Random | None = None, attempts: int = 3, writer: Profile | None = None) -> tuple:
+                 rng: random.Random | None = None, attempts: int = 3, writer: Profile | None = None,
+                 editor=None) -> tuple:
     """draft(messages) -> dict (the LLM with the partner's system prompt and
     SCENE_SCHEMA). A scene whose key words the learner doesn't know is sent back
     for a redesign. Returns (scene, targets it uses)."""
@@ -172,6 +195,8 @@ def design_scene(draft, profile: Profile, concepts: dict, pool: list, recent: li
                    if any(v.kind == "vocab" for v in validator.validate(w, profile, concepts).violations)]
         problems = step_problems(scene.get("steps"), profile, concepts, words & set(scene.get("targets") or ()),
                                  writer)
+        if not unknown and not problems:                 # known words; now: does a native speaker accept it?
+            problems = plan_flags(editor, scene)
         if best is None or len(unknown) + len(problems) < best[1]:
             best = (scene, len(unknown) + len(problems))
         if not unknown and not problems:
@@ -388,6 +413,8 @@ def salvage(drafts: list, profile: Profile, concepts: dict, avoid: set = frozens
         q = next((s for d in drafts[1:] for s in ok_sentences(d) if is_q(s) and s not in keep), None)
         if q:
             keep.append(q)
-        elif step_line:
-            keep = keep[:1] + [step_line]          # a short reaction, then the next step
+        elif step_line:                            # a short reaction, then the next step
+            step = ok_sentences({"japanese": step_line})
+            if step:
+                keep = keep[:1] + [x for x in step if norm(x) not in {norm(k) for k in keep[:1]}]
     return "".join(keep) or "そうですか。"

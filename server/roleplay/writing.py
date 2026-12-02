@@ -61,6 +61,8 @@ possible; the original if there are no errors.
 
 Rules:
 - Writing a word in kana instead of kanji (or the reverse) is NEVER an error.
+- Read every kana word as a word: one that isn't a real word, or isn't the word they meant, is an \
+error even when the sentence is odd or doesn't fit (ぎんこ for ぎんこう: "spelling").
 - Work out what the student meant from the partner's line; correct toward that meaning, with the \
 simplest fix. A reply that doesn't answer the partner, or changes the subject, is not an error: \
 check it as written all the same.

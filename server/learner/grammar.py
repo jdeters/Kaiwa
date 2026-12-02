@@ -279,8 +279,8 @@ def detect(toks: list) -> list:
                 core = [i - 1, i, i + 1] if opts else [i - 1, i + 1]
                 add(Hit(opts, f"お{t.surface}します", i - 1, form.j, core + form.function))
                 continue
-            if t.lemma in ("有る", "居る"):
-                add(Hit(("existence.arimasu_imasu",), "あります／います", i, i + 1))
+            if t.lemma in ("有る", "居る"):     # the verb is the grammar point: licensed by it, like ください
+                add(Hit(("existence.arimasu_imasu",), "あります／います", i, i + 1, [i]))
             add(_verb_form(toks, i))
 
         elif t.pos1 == "形容詞" and t.lemma != "無い":

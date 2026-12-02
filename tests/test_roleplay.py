@@ -517,3 +517,52 @@ def test_a_kana_word_the_tokenizer_splits_is_one_word():
     p = Profile(snap)
     assert tracking.words_in("レインコートはどうですか。", p) == ["reading:れいんこーと"]
     assert partner._target_violations("レインコートはどうですか。", p, {"reading:れいんこーと"})
+
+
+def test_aru_and_iru_are_licensed_by_the_existence_point_not_as_words():
+    from server.learner import validator
+    words = P.snapshot["words"] + [{"lemma": "駅", "reading": "えき", "meaning": "station", "tier": "familiar",
+                                     "source": "t", "lesson": None, "cards": [{"id": 60}]}]
+    with_point = Profile({**P.snapshot, "words": words, "grammar": sorted(P.grammar | {"existence.arimasu_imasu",
+                                                                                         "particle.ga.subject"})})
+    without = Profile({**P.snapshot, "words": words})
+    assert validator.validate("駅に犬がいます。", with_point, CONCEPTS).ok
+    assert validator.validate("はい、あります。", with_point, CONCEPTS).ok
+    v = validator.validate("はい、あります。", without, CONCEPTS).violations
+    assert v and all(x.kind == "grammar" for x in v)             # unknown grammar, not an unknown word
+
+
+def test_a_fallback_step_line_drops_flagged_and_repeated_sentences():
+    scene = {**SCENE, "steps": [{"do": "a", "partner": "こんにちは。映画は誰の友達ですか。", "learner": "x"},
+                                {"do": "b", "partner": "本も読みましたか。", "learner": "x"}]}
+    draft, _ = _drafter({"japanese": "こんにちは。映画は誰の友達ですか。", "reading": "", "english": ""})
+    editor, _ = _drafter({"bad": [{"sentence": "映画は誰の友達ですか。", "why": "nonsense"}]})
+    t = partner.turn(draft, P, CONCEPTS, [{"role": "user", "content": partner.OPENER}], scene=scene, editor=editor)
+    assert t["salvaged"] and t["japanese"] == "こんにちは。"        # never 「こんにちは。こんにちは。映画は…」
+
+
+def test_a_plan_the_native_editor_rejects_is_redesigned():
+    odd = {**SCENE, "steps": [{**STEPS[0], "partner": "昨日、何を見ましたか。"}, STEPS[1]]}
+    draft, calls = _drafter(odd, SCENE)
+    editor, ecalls = _drafter({"bad": [{"sentence": "昨日、何を見ましたか。", "why": "doesn't fit the scene"}]},
+                              {"bad": []})
+    scene, _ = partner.design_scene(draft, P, CONCEPTS, [W("映画"), W("友達")], editor=editor)
+    assert scene["steps"] == STEPS and len(calls) == 2 and "doesn't fit the scene" in calls[1][-1]["content"]
+    assert "planned conversation" in ecalls[0][0]["content"]
+
+
+def test_a_failed_check_is_tried_once_more(flow, monkeypatch):
+    script, _ = flow
+    script["scene"] += [SCENE]
+    sid = api.start()["session_id"]
+    script["reply"] += [REPLY("昨日、何をしましたか。")]
+    api.partner_turn(sid)
+    calls = []
+    def flaky(draft, text, partner_line="", scene=None, max_errors=3):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("overloaded")
+        return {"errors": [], "corrected": text}
+    monkeypatch.setattr(writing, "check", flaky)
+    r = _ok(api.write(sid, {"text": "映画を見ました。"}))
+    assert len(calls) == 2 and not r.get("unchecked")

@@ -69,8 +69,9 @@ def start():                                  # sync: designs the scene with Cla
             + tracking.pick_words(items, profile, events, cfg, rng=rng))
     draft = content.claude_json(client, model, partner.system_prompt(profile, concepts), partner.SCENE_SCHEMA)
     try:
+        editor = content.claude_json(client, model, partner.EDITOR_SYSTEM, partner.EDITOR_SCHEMA)
         scene, targets = partner.design_scene(draft, profile, concepts, pool, db.recent_roleplay_titles(),
-                                              writer=writer)
+                                              writer=writer, editor=editor)
     except Exception as e:
         return _err(f"Couldn't design a scene: {e}", 502)
     sid = db.create_roleplay(scene, targets)
@@ -109,13 +110,17 @@ def partner_turn(sid: int):                   # sync: Claude writes, the validat
 
 
 def _check(text: str, msgs: list, scene: dict) -> dict | None:
-    """Claude's check, or None if it couldn't be made (no network, no credits)."""
+    """Claude's check, or None if it couldn't be made (no network, no credits).
+    A failed call is tried once more: a passing glitch left about 1 reply in
+    27 unchecked."""
     client, model = _llm()
-    try:
-        return writing.check(content.claude_json(client, model, writing.CHECK_SYSTEM, writing.CHECK_SCHEMA),
-                             text, _last_partner_line(msgs), scene)
-    except Exception:
-        return None
+    for _ in range(2):
+        try:
+            return writing.check(content.claude_json(client, model, writing.CHECK_SYSTEM, writing.CHECK_SCHEMA),
+                                 text, _last_partner_line(msgs), scene)
+        except Exception:
+            continue
+    return None
 
 
 def _finished(m_id: int, session_id: int, attempts: list):

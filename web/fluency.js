@@ -194,7 +194,12 @@ function fluWarmup(v) {
     fd.append("prompt_end", promptEnd + (rec ? rec.offsetS : 0));
     fd.append("marked_ok", ok);
     if (rec) fd.append("audio", new Blob([rec.wav], { type: "audio/wav" }), "a.wav");
-    flu.pending.push(fetch(`/api/fluency/sessions/${flu.sid}/warmup`, { method: "POST", body: fd }).catch(() => {}));
+    flu.pending.push(fetch(`/api/fluency/sessions/${flu.sid}/warmup`, { method: "POST", body: fd })
+      .then(x => x.json()).then(r => {
+        // you got it, but nothing was heard: the microphone isn't picking you up (muted, or the wrong one)
+        if (ok && rec && r && r.onset_ms == null && !$("#flu-mic-warn")) $("#flu-notice").insertAdjacentHTML("beforeend",
+          `<div class="notice" id="flu-mic-warn">${icon("mic")} No speech heard in that answer. Is your microphone on? Watch the meter at the top.</div>`);
+      }).catch(() => {}));
     next();
   };
   next();
