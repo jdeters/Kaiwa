@@ -6,7 +6,7 @@ the response latency."""
 from fastapi import APIRouter, Body, File, Form, UploadFile
 from fastapi.responses import JSONResponse, Response
 
-from .. import db, llm
+from .. import debug, db, llm
 from ..learner import service as learner
 from . import extras, service
 
@@ -21,8 +21,9 @@ def _llm():
 
 
 def refill_soon():
-    """Top up the content stock in the background (never blocks a session)."""
-    if learner.profile():
+    """Top up the content stock in the background (never blocks a session).
+    Not in debug mode: what it made would be thrown away with the copy."""
+    if learner.profile() and not debug.ON:
         service.refill_async(*_llm())
 
 

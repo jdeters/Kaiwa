@@ -4,10 +4,30 @@ set -e
 cd "$(dirname "$0")"
 
 echo "🗣️  Kaiwa — Japanese conversation practice"
+DEBUG=0
+for arg in "$@"; do
+  case "$arg" in
+    --debug) DEBUG=1 ;;
+    *) echo "✗ unknown option: $arg (try --debug)"; exit 1 ;;
+  esac
+done
 PORT="${KAIWA_PORT:-8130}"
 
 # first run without setup? be helpful
 [ -d .venv ] || { echo "✗ run ./setup.sh first"; exit 1; }
+
+# Debug mode: everything runs as normal on a fresh copy of your data, which is
+# thrown away (never copied back), on its own port. See server/debug.py.
+if [ "$DEBUG" = 1 ]; then
+  PORT="${KAIWA_PORT:-8131}"
+  mkdir -p data/debug
+  rm -f data/debug/kaiwa.db data/debug/kaiwa.db-wal data/debug/kaiwa.db-shm
+  if [ -f data/kaiwa.db ]; then   # SQLite's own backup: a consistent copy even while Kaiwa runs
+    .venv/bin/python -c "import sqlite3; s = sqlite3.connect('data/kaiwa.db'); d = sqlite3.connect('data/debug/kaiwa.db'); s.backup(d); d.close(); s.close()"
+  fi
+  export KAIWA_DB="$PWD/data/debug/kaiwa.db" KAIWA_DEBUG=1
+  echo "🐞 DEBUG MODE: a fresh copy of your data (data/debug/kaiwa.db). Nothing you do is saved or counts."
+fi
 
 # Learner profile: refresh from Anki when it's open, otherwise keep the last one
 if curl -s --max-time 2 http://127.0.0.1:8765 >/dev/null; then
@@ -42,7 +62,7 @@ fi
 
 # 2. Tailscale HTTPS link (optional — lets your phone reach Kaiwa from anywhere)
 TS=$(command -v tailscale || echo "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
-if [ -x "$TS" ] && "$TS" status >/dev/null 2>&1; then
+if [ "$DEBUG" = 0 ] && [ -x "$TS" ] && "$TS" status >/dev/null 2>&1; then   # debug mode leaves the phone link alone
   "$TS" serve --bg "$PORT" >/dev/null 2>&1 || true
   TSHOST=$("$TS" status --json 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['Self']['DNSName'].rstrip('.'))" 2>/dev/null)
   [ -n "$TSHOST" ] && echo "📱 phone link: https://$TSHOST"

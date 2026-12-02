@@ -52,6 +52,7 @@ async function updateHealth() {
       `${dot(h.whisper)} ${h.whisper ? "whisper" : "no speech model"} (voice in)<br>` +
       `${dot(h.voicevox || h.aivis)} ${[h.aivis && "Aivis", h.voicevox && "VOICEVOX"].filter(Boolean).join(" + ") || "no voice engine"} (voice out)`;
     updateSetupBanner(h);
+    $("#debug-banner").classList.toggle("hidden", !h.debug);
   } catch { $("#health").innerHTML = `<span class="bad">●</span> server offline`; }
 }
 

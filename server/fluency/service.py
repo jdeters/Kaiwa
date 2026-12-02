@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from .. import db, stt, tts
+from .. import db, debug, stt, tts
 from ..learner import anki, profile as learner_profile
 from ..learner import service as learner
 from ..roleplay import probes as rp_probes
@@ -446,7 +446,7 @@ def warmup_answer(sid: int, index: int, prompt_end: float, audio: bytes | None, 
 def _keep_clip(sid: int, n: int, audio: bytes, cfg: dict) -> str | None:
     """Keep a delivery's audio for calibration while fewer than the maximum are
     kept and the learner has opted in; otherwise it is never written."""
-    if not db.get_setting("keep_calibration_clips") or db.kept_clips() >= cfg["calibration_clips_max"]:
+    if debug.ON or not db.get_setting("keep_calibration_clips") or db.kept_clips() >= cfg["calibration_clips_max"]:
         return None
     os.makedirs(CLIPS, exist_ok=True)
     path = os.path.join(CLIPS, f"{sid}-{n}.wav")

@@ -666,3 +666,7 @@ kbd { font-family: inherit; font-size: .75em; padding: 1px 6px; border: 1px soli
 .plan-opt.suggested { border-color: var(--accent); background: var(--accent-soft); }
 .rest-days { border: none; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .rest-days legend { padding: 0; margin-bottom: 4px; }
+
+/* debug mode (./run.sh --debug): always visible */
+.debug-banner { position: sticky; top: 0; z-index: 50; padding: 6px 14px; text-align: center; font-weight: 700;
+  font-size: .85rem; background: #b42318; color: #fff; }

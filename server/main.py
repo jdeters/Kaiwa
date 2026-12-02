@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 
-from . import backup, db, llm, phone, stt, tts
+from . import backup, db, debug, llm, phone, stt, tts
 from .fluency import api as fluency_api
 from .learner import anki
 from .learner import service as learner
@@ -29,7 +29,7 @@ WEB = os.path.join(ROOT, "web")
 
 @asynccontextmanager
 async def lifespan(_app):
-    fluency_api.refill_soon()       # top up the content stock in the background (not on import)
+    fluency_api.refill_soon()       # top up the content stock in the background (not on import; never in debug mode)
     yield
 
 
@@ -37,8 +37,10 @@ app = FastAPI(title="Kaiwa", lifespan=lifespan)
 app.include_router(fluency_api.router)
 app.include_router(roleplay_api.router)
 app.include_router(planner_api.router)
+debug.check(db.DB_PATH)            # debug mode never touches the real database
 db.init()
-backup.start_scheduler()
+if not debug.ON:
+    backup.start_scheduler()
 threading.Thread(target=stt.warm, daemon=True).start()  # load whisper before the first delivery
 
 
@@ -83,6 +85,7 @@ def health():
         "whisper": stt.available(),
         "voicevox": tts.voicevox_up(),
         "aivis": tts.engine_up("aivis"),
+        "debug": debug.ON,
     }
 
 
@@ -109,6 +112,8 @@ def learner_grammar():
 def learner_grammar_save(body: dict = Body(...)):
     """{"textbooks": {id: [lessons]}, "on": [id…], "off": [id…]}: grammar applies at
     once; the lessons' words are re-imported if Anki is reachable ("words_stale" if not)."""
+    if debug.ON:   # learner.yaml is outside debug mode's copy, and marking lessons feeds the planner
+        return JSONResponse({"error": "Not saved: lessons can't be changed in debug mode."}, status_code=409)
     return learner.set_grammar(body.get("textbooks") or {}, body.get("on") or [], body.get("off") or [])
 
 

@@ -45,7 +45,10 @@ keep a deck's words after deleting it from Anki, export it first:
 
 ```bash
 ./run.sh            # starts VOICEVOX + the app → http://localhost:8130
+./run.sh --debug    # the same app on a throwaway copy of your data → http://localhost:8131
 ```
+
+**Debug mode** runs everything as normal, starting from your real state, but nothing you do counts. At each start it copies `data/kaiwa.db` to `data/debug/kaiwa.db` and uses the copy, which is never copied back: sessions, roleplays, grammar stages, the plan and your progress stay as they were. It also keeps no recordings, can't change your lessons, and runs no backups or background story refills. It runs on its own port, so the normal app can stay open, and a red banner shows on every screen. Claude calls (roleplay, feedback) still happen and still cost credits. Details: [server/debug.py](server/debug.py).
 
 Voice: speech recognition is [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
 running locally (the medium model by default), with Silero VAD for timing.

@@ -272,3 +272,25 @@ def test_after_a_finished_session_the_break_is_over(temp_db, monkeypatch):
     db.finish_activity("fluency")
     assert planner.gap_days(db.sittings(), CFG, _t.time()) == 0   # done: that was your latest practice
     assert sid
+
+
+# ---------------------------------------------------------------- debug mode
+
+def test_debug_mode_never_runs_on_the_real_database(monkeypatch, tmp_path):
+    from server import debug
+    monkeypatch.setattr(debug, "ON", True)
+    with pytest.raises(SystemExit):
+        debug.check(debug.REAL_DB)
+    debug.check(str(tmp_path / "copy.db"))                      # a copy is fine
+    monkeypatch.setattr(debug, "ON", False)
+    debug.check(debug.REAL_DB)                                 # normal mode: the real one
+
+
+def test_debug_mode_keeps_no_recordings(temp_db, monkeypatch, tmp_path):
+    from server import debug
+    from server.fluency import service as SV
+    monkeypatch.setattr(SV, "CLIPS", str(tmp_path / "clips"))
+    db.set_settings({"keep_calibration_clips": True})
+    assert SV._keep_clip(1, 1, b"RIFF", CFG)                    # kept normally
+    monkeypatch.setattr(debug, "ON", True)
+    assert SV._keep_clip(2, 1, b"RIFF", CFG) is None             # never in debug mode
